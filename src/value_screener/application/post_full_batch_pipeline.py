@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import time
+import uuid
 from datetime import datetime, timezone
 from typing import Any
 
@@ -24,8 +25,18 @@ from value_screener.infrastructure.settings import CompanyAiAnalysisSettings, Po
 
 logger = logging.getLogger(__name__)
 
-# 仅「明确仍在跑」的阶段；third_lens_* 为短过渡态，若进程崩溃会误锁 UI，故不列入。
-POST_PIPELINE_BUSY_PHASES: frozenset[str] = frozenset({"starting", "ai_running"})
+# 第三套完成后仍需选股和执行 AI；各活动阶段共用过期恢复，不能提前释放占位。
+POST_PIPELINE_BUSY_PHASES: frozenset[str] = frozenset({
+    "starting", "third_lens_done", "third_lens_failed", "third_lens_skipped", "ai_running",
+})
+
+
+class PostPipelineClaimError(ValueError):
+    """领取失败：not_found、not_success 或 busy。"""
+
+
+class PostPipelineOwnershipLost(RuntimeError):
+    """当前执行已被一次新的领取替代。"""
 
 
 def _post_pipeline_stale_minutes() -> float:
@@ -79,7 +90,7 @@ def is_post_pipeline_busy(meta: dict[str, Any] | None) -> bool:
     """
     是否应禁止再次排队后置任务（与前端「后置任务」置灰、HTTP 409 对齐）。
     以 post_pipeline_activity_at 与 post_pipeline_started_at 中较新者为锚：超过
-    VALUE_SCREENER_POST_PIPELINE_STALE_MINUTES（默认 45）分钟无更新仍卡在 starting/ai_running 视为僵尸锁，允许重试。
+    VALUE_SCREENER_POST_PIPELINE_STALE_MINUTES（默认 45）分钟无更新的活动阶段视为僵尸锁，允许重试。
     """
 
     if not meta:
@@ -97,20 +108,59 @@ def is_post_pipeline_busy(meta: dict[str, Any] | None) -> bool:
     return True
 
 
+def claim_post_pipeline(engine: Engine, run_id: int) -> str:
+    """在短事务行锁内检查并占位，提交后才可把 token 交给后台执行。"""
+
+    repo = ScreeningRepository(engine)
+    with engine.begin() as conn:
+        row = repo.get_run(conn, run_id, for_update=True)
+        if row is None:
+            raise PostPipelineClaimError("not_found")
+        if row.status != "success":
+            raise PostPipelineClaimError("not_success")
+        if is_post_pipeline_busy(row.meta_json):
+            raise PostPipelineClaimError("busy")
+        token = uuid.uuid4().hex
+        meta = {
+            key: value for key, value in (row.meta_json or {}).items()
+            if not key.startswith("post_pipeline_")
+        }
+        meta.update(_touch_post_pipeline_activity({
+            "post_pipeline_phase": "starting",
+            "post_pipeline_started_at": datetime.now(timezone.utc).isoformat(),
+            "post_pipeline_token": token,
+        }))
+        repo.replace_run_meta(conn, run_id, meta)
+    return token
+
+
+def _merge_owned_meta(
+    repo: ScreeningRepository, run_id: int, token: str, patch: dict[str, Any]
+) -> None:
+    if not repo.merge_post_pipeline_meta_patch(run_id, token, patch):
+        raise PostPipelineOwnershipLost()
+
+
+def mark_post_pipeline_failed(engine: Engine, run_id: int, token: str, error: Exception) -> None:
+    ScreeningRepository(engine).merge_post_pipeline_meta_patch(
+        run_id, token, _touch_post_pipeline_activity({
+            "post_pipeline_phase": "failed",
+            "post_pipeline_finished_at": datetime.now(timezone.utc).isoformat(),
+            "post_pipeline_error": str(error)[:500],
+        })
+    )
+
+
 def run_post_full_batch_pipeline(
     engine: Engine,
     run_id: int,
     settings: PostFullBatchPipelineSettings | None = None,
+    *,
+    execution_token: str | None = None,
 ) -> dict[str, Any]:
-    """
-    在独立线程中调用；勿与同一 run 的其它写库并发。
+    """直接调用与 HTTP 后台入口共用领取机制；所有元状态写入均校验执行 token。"""
 
-    顺序：可选 attach_third_lens → 按综合分取 Top N → 逐只调用与详情页一致的 AI 分析（内含 DCF）。
-    """
-
-    cfg = settings or PostFullBatchPipelineSettings.from_env()
-    repo = ScreeningRepository(engine)
-    ranking = CombinedRankingParams.from_env()
+    token = execution_token or claim_post_pipeline(engine, run_id)
     summary: dict[str, Any] = {
         "run_id": run_id,
         "third_lens": None,
@@ -119,24 +169,41 @@ def run_post_full_batch_pipeline(
         "ai_failed": 0,
         "skipped_ai_reason": None,
     }
+    try:
+        return _run_claimed_post_full_batch_pipeline(engine, run_id, settings, token, summary)
+    except PostPipelineOwnershipLost:
+        summary["skipped_ai_reason"] = "superseded：任务已被新的执行替代"
+        return summary
+    except Exception as exc:
+        mark_post_pipeline_failed(engine, run_id, token, exc)
+        raise
 
-    started = datetime.now(timezone.utc).isoformat()
-    repo.merge_meta_json_patch(
+
+def _run_claimed_post_full_batch_pipeline(
+    engine: Engine,
+    run_id: int,
+    settings: PostFullBatchPipelineSettings | None,
+    token: str,
+    summary: dict[str, Any],
+) -> dict[str, Any]:
+    cfg = settings or PostFullBatchPipelineSettings.from_env()
+    repo = ScreeningRepository(engine)
+    ranking = CombinedRankingParams.from_env()
+    _merge_owned_meta(
+        repo,
         run_id,
-        _touch_post_pipeline_activity(
-            {
-                "post_pipeline_phase": "starting",
-                "post_pipeline_started_at": started,
-            },
-        ),
+        token,
+        _touch_post_pipeline_activity({"post_pipeline_phase": "starting"}),
     )
 
     if cfg.attach_third_lens:
         try:
             tl_meta = attach_third_lens_for_run(engine, run_id)
             summary["third_lens"] = tl_meta
-            repo.merge_meta_json_patch(
+            _merge_owned_meta(
+                repo,
                 run_id,
+                token,
                 _touch_post_pipeline_activity(
                     {
                         "post_pipeline_phase": "third_lens_done",
@@ -144,11 +211,15 @@ def run_post_full_batch_pipeline(
                     },
                 ),
             )
+        except PostPipelineOwnershipLost:
+            raise
         except Exception as exc:  # noqa: BLE001
             logger.exception("post_pipeline attach_third_lens 失败 run_id=%s", run_id)
             summary["third_lens"] = {"error": str(exc)}
-            repo.merge_meta_json_patch(
+            _merge_owned_meta(
+                repo,
                 run_id,
+                token,
                 _touch_post_pipeline_activity(
                     {
                         "post_pipeline_phase": "third_lens_failed",
@@ -157,8 +228,10 @@ def run_post_full_batch_pipeline(
                 ),
             )
     else:
-        repo.merge_meta_json_patch(
+        _merge_owned_meta(
+            repo,
             run_id,
+            token,
             _touch_post_pipeline_activity({"post_pipeline_phase": "third_lens_skipped"}),
         )
 
@@ -169,8 +242,10 @@ def run_post_full_batch_pipeline(
     if n_ai <= 0:
         summary["skipped_ai_reason"] = "ai_top_n=0（环境变量 VALUE_SCREENER_POST_FULL_BATCH_AI_TOP_N）"
         finished = datetime.now(timezone.utc).isoformat()
-        repo.merge_meta_json_patch(
+        _merge_owned_meta(
+            repo,
             run_id,
+            token,
             _touch_post_pipeline_activity(
                 {
                     "post_pipeline_phase": "done",
@@ -203,8 +278,10 @@ def run_post_full_batch_pipeline(
                     "no_eligible_symbols：综合门槛与回退列表均无标的（请检查 coverage_ok 与 gate 环境变量）"
                 )
                 finished = datetime.now(timezone.utc).isoformat()
-                repo.merge_meta_json_patch(
+                _merge_owned_meta(
+                    repo,
                     run_id,
+                    token,
                     _touch_post_pipeline_activity(
                         {
                             "post_pipeline_phase": "done",
@@ -216,8 +293,10 @@ def run_post_full_batch_pipeline(
                 )
                 return summary
 
-    repo.merge_meta_json_patch(
+    _merge_owned_meta(
+        repo,
         run_id,
+        token,
         _touch_post_pipeline_activity({"post_pipeline_ai_symbol_pick": symbol_pick}),
     )
 
@@ -227,8 +306,10 @@ def run_post_full_batch_pipeline(
         summary["skipped_ai_reason"] = "；".join(gaps) if gaps else "AI 未就绪"
         logger.info("post_pipeline 跳过 AI run_id=%s：%s", run_id, summary["skipped_ai_reason"])
         finished = datetime.now(timezone.utc).isoformat()
-        repo.merge_meta_json_patch(
+        _merge_owned_meta(
+            repo,
             run_id,
+            token,
             _touch_post_pipeline_activity(
                 {
                     "post_pipeline_phase": "done",
@@ -253,8 +334,10 @@ def run_post_full_batch_pipeline(
     ok = 0
     failed = 0
     for idx, code in enumerate(symbols):
-        repo.merge_meta_json_patch(
+        _merge_owned_meta(
+            repo,
             run_id,
+            token,
             _touch_post_pipeline_activity(
                 {
                     "post_pipeline_phase": "ai_running",
@@ -294,7 +377,7 @@ def run_post_full_batch_pipeline(
         final_patch["post_pipeline_ai_skip_reason"] = str(summary["skipped_ai_reason"])[:500]
     else:
         final_patch["post_pipeline_ai_skip_reason"] = None
-    repo.merge_meta_json_patch(run_id, _touch_post_pipeline_activity(final_patch))
+    _merge_owned_meta(repo, run_id, token, _touch_post_pipeline_activity(final_patch))
     invalidate_screening_run_results_cache(run_id)
     logger.info(
         "post_pipeline 完成 run_id=%s third_lens=%s ai_ok=%s ai_failed=%s",

@@ -87,12 +87,14 @@ def _build_throttled_progress_sink(
     return sink
 
 
-def run_post_full_batch_pipeline_background(run_id: int) -> None:
+def run_post_full_batch_pipeline_background(run_id: int, execution_token: str | None = None) -> None:
     """供 FastAPI BackgroundTasks 调用：第三套/三元与综合 Top N 的 DCF+AI。"""
 
     try:
         engine = get_engine()
-        run_post_full_batch_pipeline(engine, run_id, PostFullBatchPipelineSettings.from_env())
+        run_post_full_batch_pipeline(
+            engine, run_id, PostFullBatchPipelineSettings.from_env(), execution_token=execution_token
+        )
     except Exception:
         logger.exception("后置流水线未捕获异常 run_id=%s", run_id)
 

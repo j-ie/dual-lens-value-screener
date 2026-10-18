@@ -10,7 +10,11 @@ from value_screener.application.batch_screening_workflow import (
     run_batch_screen_background,
     run_post_full_batch_pipeline_background,
 )
-from value_screener.application.post_full_batch_pipeline import is_post_pipeline_busy
+from value_screener.application.post_full_batch_pipeline import (
+    PostPipelineClaimError,
+    claim_post_pipeline,
+    mark_post_pipeline_failed,
+)
 from value_screener.application.company_ai_analysis import (
     CompanyAiAnalysisApplicationService,
     CompanyAiDetailError,
@@ -585,20 +589,20 @@ def trigger_post_pipeline(
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
-    repo = ScreeningRepository(engine)
-    with engine.connect() as conn:
-        row = repo.get_run(conn, run_id)
-    if row is None:
-        raise HTTPException(status_code=404, detail="run 不存在")
-    if row.status != "success":
-        raise HTTPException(
-            status_code=400,
-            detail="仅能在批跑成功（status=success）后触发后置流水线",
-        )
-    meta = row.meta_json or {}
-    if is_post_pipeline_busy(meta):
-        raise HTTPException(status_code=409, detail="该 Run 的后置任务正在执行，请等待完成后重试")
-    background_tasks.add_task(run_post_full_batch_pipeline_background, run_id)
+    try:
+        token = claim_post_pipeline(engine, run_id)
+    except PostPipelineClaimError as exc:
+        status_code, detail = {
+            "not_found": (404, "run 不存在"),
+            "not_success": (400, "仅能在批跑成功（status=success）后触发后置流水线"),
+            "busy": (409, "该 Run 的后置任务正在执行，请等待完成后重试"),
+        }[str(exc)]
+        raise HTTPException(status_code=status_code, detail=detail) from exc
+    try:
+        background_tasks.add_task(run_post_full_batch_pipeline_background, run_id, token)
+    except Exception as exc:
+        mark_post_pipeline_failed(engine, run_id, token, exc)
+        raise
     msg = "已排队后置任务（第三套/三元、Top N DCF+AI），请轮询本 Run 的 post_pipeline_* 字段"
     return PostPipelineAcceptedResponse(
         run_id=run_id,

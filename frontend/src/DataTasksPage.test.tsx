@@ -19,11 +19,14 @@ describe("DataTasksPage", () => {
       { id: 10, status: "success", post_pipeline_phase: "starting", post_pipeline_started_at: recent },
       { id: 11, status: "success", post_pipeline_phase: "ai_running", post_pipeline_started_at: old, post_pipeline_activity_at: recent },
       { id: 12, status: "success", post_pipeline_phase: "ai_running", post_pipeline_started_at: old, post_pipeline_activity_at: old },
+      ...["third_lens_done", "third_lens_failed", "third_lens_skipped"].map((phase, index) => ({
+        id: 20 + index, status: "success", post_pipeline_phase: phase, post_pipeline_activity_at: recent,
+      })),
     ]), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
     render(<MemoryRouter><DataTasksPage /></MemoryRouter>);
     const busy = await screen.findAllByRole("button", { name: "后置任务执行中" });
-    expect(busy).toHaveLength(2);
+    expect(busy).toHaveLength(5);
     for (const button of busy) {
       expect(button).toBeDisabled();
       await userEvent.click(button);

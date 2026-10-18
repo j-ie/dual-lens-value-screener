@@ -373,26 +373,22 @@ def hydrate_run_fact_from_db(
     inc_rows = [merge_core_columns_with_payload(r) for r in inc]
     cf_rows = [merge_core_columns_with_payload(r) for r in cf]
 
-    run_fact.setdefault(
-        "market_cap",
-        pick_float(row.get("market_cap"), provenance.get("market_cap"), run_fact.get("market_cap")),
-    )
-    run_fact.setdefault("total_current_assets", bal0.get("total_cur_assets"))
-    run_fact.setdefault("total_current_liabilities", bal0.get("total_cur_liab"))
-    run_fact.setdefault("total_liabilities", bal0.get("total_liab"))
-    run_fact.setdefault("total_equity", bal0.get("total_hldr_eqy_exc_min_int"))
-    run_fact.setdefault("interest_bearing_debt", _interest_bearing_debt_from_balance_row(bal0))
-    run_fact.setdefault("net_income_ttm", sum_latest_n(inc_rows, "n_income_attr_p", n=4))
-    run_fact.setdefault(
-        "revenue_ttm",
-        sum_latest_n_first_key(inc_rows, ("total_revenue", "revenue"), n=4),
-    )
-    run_fact.setdefault(
-        "operating_cash_flow_ttm",
-        sum_latest_n_first_key(cf_rows, ("n_cashflow_act", "n_cash_flow_act"), n=4),
-    )
-    run_fact.setdefault("dv_ratio", provenance.get("dv_ratio"))
-    run_fact.setdefault("dv_ttm", provenance.get("dv_ttm"))
+    supplements = {
+        "market_cap": pick_float(row.get("market_cap"), provenance.get("market_cap")),
+        "total_current_assets": bal0.get("total_cur_assets"),
+        "total_current_liabilities": bal0.get("total_cur_liab"),
+        "total_liabilities": bal0.get("total_liab"),
+        "total_equity": bal0.get("total_hldr_eqy_exc_min_int"),
+        "interest_bearing_debt": _interest_bearing_debt_from_balance_row(bal0),
+        "net_income_ttm": sum_latest_n(inc_rows, "n_income_attr_p", n=4),
+        "revenue_ttm": sum_latest_n_first_key(inc_rows, ("total_revenue", "revenue"), n=4),
+        "operating_cash_flow_ttm": sum_latest_n_first_key(cf_rows, ("n_cashflow_act", "n_cash_flow_act"), n=4),
+        "dv_ratio": provenance.get("dv_ratio"),
+        "dv_ttm": provenance.get("dv_ttm"),
+    }
+    for key, value in supplements.items():
+        if run_fact.get(key) is None:
+            run_fact[key] = value
     return run_fact, industry
 
 

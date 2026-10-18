@@ -10,137 +10,77 @@ from value_screener.infrastructure.screening_repository import RunRow
 from value_screener.interfaces.main import app
 
 
-def _row(
-    *,
-    run_id: int = 18,
-    status: str = "success",
-    meta: dict | None = None,
-) -> RunRow:
-    return RunRow(
-        id=run_id,
-        external_uuid="u",
-        status=status,
-        created_at=datetime.now(timezone.utc),
-        finished_at=datetime.now(timezone.utc),
-        universe_size=100,
-        snapshot_ok=100,
-        snapshot_failed=0,
-        provider_label="tushare",
-        meta_json=meta,
-    )
+def _row(*, status: str = "success", meta: dict | None = None) -> RunRow:
+    return RunRow(18, "u", status, datetime.now(timezone.utc), None, 100, 100, 0, "tushare", meta)
 
 
 class PostPipelineRouteTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.engine = MagicMock()
+        self.repo = MagicMock()
+        self.repo.get_run.return_value = _row()
+        for target, value in (
+            ("value_screener.interfaces.runs.get_engine", self.engine),
+            ("value_screener.application.post_full_batch_pipeline.ScreeningRepository", self.repo),
+        ):
+            patcher = patch(target, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        background = patch("value_screener.interfaces.runs.run_post_full_batch_pipeline_background")
+        self.background = background.start()
+        self.addCleanup(background.stop)
+        self.client = TestClient(app)
+
+    def test_503_when_engine_unavailable(self) -> None:
+        with patch("value_screener.interfaces.runs.get_engine", side_effect=RuntimeError("no database")):
+            response = self.client.post("/api/v1/runs/18/post-pipeline")
+        self.assertEqual(response.status_code, 503)
+        self.background.assert_not_called()
+
     def test_404_when_run_missing(self) -> None:
-        engine = MagicMock()
-        conn = MagicMock()
-        engine.connect.return_value.__enter__.return_value = conn
-        engine.connect.return_value.__exit__.return_value = None
-        with patch("value_screener.interfaces.runs.get_engine", return_value=engine):
-            with patch("value_screener.interfaces.runs.ScreeningRepository") as Repo:
-                Repo.return_value.get_run.return_value = None
-                client = TestClient(app)
-                r = client.post("/api/v1/runs/999/post-pipeline")
-        self.assertEqual(r.status_code, 404)
+        self.repo.get_run.return_value = None
+        response = self.client.post("/api/v1/runs/999/post-pipeline")
+        self.assertEqual(response.status_code, 404)
+        self.repo.replace_run_meta.assert_not_called()
 
     def test_400_when_run_not_success(self) -> None:
-        engine = MagicMock()
-        conn = MagicMock()
-        engine.connect.return_value.__enter__.return_value = conn
-        engine.connect.return_value.__exit__.return_value = None
-        with patch("value_screener.interfaces.runs.get_engine", return_value=engine):
-            with patch("value_screener.interfaces.runs.ScreeningRepository") as Repo:
-                Repo.return_value.get_run.return_value = _row(status="running")
-                client = TestClient(app)
-                r = client.post("/api/v1/runs/18/post-pipeline")
-        self.assertEqual(r.status_code, 400)
+        self.repo.get_run.return_value = _row(status="running")
+        response = self.client.post("/api/v1/runs/18/post-pipeline")
+        self.assertEqual(response.status_code, 400)
+        self.background.assert_not_called()
 
-    @patch("value_screener.interfaces.runs.run_post_full_batch_pipeline_background")
-    def test_409_when_pipeline_busy(self, mock_bg: MagicMock) -> None:
-        engine = MagicMock()
-        conn = MagicMock()
-        engine.connect.return_value.__enter__.return_value = conn
-        engine.connect.return_value.__exit__.return_value = None
-        with patch("value_screener.interfaces.runs.get_engine", return_value=engine):
-            with patch("value_screener.interfaces.runs.ScreeningRepository") as Repo:
-                Repo.return_value.get_run.return_value = _row(
-                    meta={
-                        "post_pipeline_phase": "ai_running",
-                        "post_pipeline_started_at": datetime.now(timezone.utc).isoformat(),
-                    },
-                )
-                client = TestClient(app)
-                r = client.post("/api/v1/runs/18/post-pipeline")
-        self.assertEqual(r.status_code, 409)
-        self.assertIn("正在执行", r.json()["detail"])
-        mock_bg.assert_not_called()
-
-    @patch("value_screener.interfaces.runs.run_post_full_batch_pipeline_background")
-    def test_409_with_recent_activity_or_starting(self, mock_bg: MagicMock) -> None:
-        engine = MagicMock()
+    def test_409_with_recent_activity_in_every_active_phase(self) -> None:
         old = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
-        for phase in ("starting", "ai_running"):
-            with self.subTest(phase=phase), patch(
-                "value_screener.interfaces.runs.get_engine", return_value=engine
-            ), patch("value_screener.interfaces.runs.ScreeningRepository") as Repo:
-                Repo.return_value.get_run.return_value = _row(meta={
+        for phase in ("starting", "ai_running", "third_lens_done", "third_lens_failed", "third_lens_skipped"):
+            with self.subTest(phase=phase):
+                self.repo.get_run.return_value = _row(meta={
                     "post_pipeline_phase": phase,
                     "post_pipeline_started_at": old,
                     "post_pipeline_activity_at": datetime.now(timezone.utc).isoformat(),
                 })
-                response = TestClient(app).post("/api/v1/runs/18/post-pipeline")
+                response = self.client.post("/api/v1/runs/18/post-pipeline")
                 self.assertEqual(response.status_code, 409)
-                mock_bg.assert_not_called()
+                self.assertIn("正在执行", response.json()["detail"])
+        self.background.assert_not_called()
+        self.repo.replace_run_meta.assert_not_called()
 
-    @patch("value_screener.interfaces.runs.run_post_full_batch_pipeline_background")
-    def test_202_when_busy_but_stale(self, _mock_bg: MagicMock) -> None:
-        engine = MagicMock()
-        conn = MagicMock()
-        engine.connect.return_value.__enter__.return_value = conn
-        engine.connect.return_value.__exit__.return_value = None
+    def test_202_for_completed_or_stale_or_legacy_missing_timestamp(self) -> None:
         old = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
-        with patch("value_screener.interfaces.runs.get_engine", return_value=engine):
-            with patch("value_screener.interfaces.runs.ScreeningRepository") as Repo:
-                Repo.return_value.get_run.return_value = _row(
-                    meta={
-                        "post_pipeline_phase": "ai_running",
-                        "post_pipeline_started_at": old,
-                    },
+        for meta in (
+            {"post_pipeline_phase": "done"},
+            {"post_pipeline_phase": "ai_running", "post_pipeline_started_at": old},
+            {"post_pipeline_phase": "third_lens_done", "post_pipeline_activity_at": old},
+            {"post_pipeline_phase": "third_lens_done"},
+        ):
+            with self.subTest(meta=meta):
+                self.repo.get_run.return_value = _row(meta=meta)
+                response = self.client.post("/api/v1/runs/18/post-pipeline")
+                self.assertEqual(response.status_code, 202)
+                self.assertEqual(response.json()["run_id"], 18)
+                self.assertEqual(response.json()["status"], "accepted")
+                saved = self.repo.replace_run_meta.call_args.args[2]
+                self.assertEqual(saved["post_pipeline_phase"], "starting")
+                self.background.assert_called_with(18, saved["post_pipeline_token"])
+                self.repo.get_run.assert_called_with(
+                    self.engine.begin.return_value.__enter__.return_value, 18, for_update=True
                 )
-                client = TestClient(app)
-                r = client.post("/api/v1/runs/18/post-pipeline")
-        self.assertEqual(r.status_code, 202)
-        _mock_bg.assert_called_once_with(18)
-
-    @patch("value_screener.interfaces.runs.run_post_full_batch_pipeline_background")
-    def test_202_when_third_lens_transient_phase(self, _mock_bg: MagicMock) -> None:
-        """third_lens_* 不再视为锁定，避免按钮长期置灰。"""
-        engine = MagicMock()
-        conn = MagicMock()
-        engine.connect.return_value.__enter__.return_value = conn
-        engine.connect.return_value.__exit__.return_value = None
-        with patch("value_screener.interfaces.runs.get_engine", return_value=engine):
-            with patch("value_screener.interfaces.runs.ScreeningRepository") as Repo:
-                Repo.return_value.get_run.return_value = _row(
-                    meta={"post_pipeline_phase": "third_lens_done"},
-                )
-                client = TestClient(app)
-                r = client.post("/api/v1/runs/18/post-pipeline")
-        self.assertEqual(r.status_code, 202)
-
-    @patch("value_screener.interfaces.runs.run_post_full_batch_pipeline_background")
-    def test_202_accepts_success_run(self, _mock_bg: MagicMock) -> None:
-        engine = MagicMock()
-        conn = MagicMock()
-        engine.connect.return_value.__enter__.return_value = conn
-        engine.connect.return_value.__exit__.return_value = None
-        with patch("value_screener.interfaces.runs.get_engine", return_value=engine):
-            with patch("value_screener.interfaces.runs.ScreeningRepository") as Repo:
-                Repo.return_value.get_run.return_value = _row(meta={"post_pipeline_phase": "done"})
-                client = TestClient(app)
-                r = client.post("/api/v1/runs/18/post-pipeline")
-        self.assertEqual(r.status_code, 202)
-        body = r.json()
-        self.assertEqual(body.get("run_id"), 18)
-        self.assertEqual(body.get("status"), "accepted")
-        _mock_bg.assert_called_once_with(18)

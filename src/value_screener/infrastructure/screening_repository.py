@@ -165,7 +165,9 @@ class ScreeningRepository:
         rid = conn.execute(text("SELECT LAST_INSERT_ID() AS id")).scalar_one()
         return int(rid)
 
-    def get_run(self, conn: Connection, run_id: int) -> RunRow | None:
+    def get_run(
+        self, conn: Connection, run_id: int, *, for_update: bool = False
+    ) -> RunRow | None:
         stmt: Select[Any] = (
             select(
                 screening_run.c.id,
@@ -182,6 +184,8 @@ class ScreeningRepository:
             .where(screening_run.c.id == run_id)
             .limit(1)
         )
+        if for_update:
+            stmt = stmt.with_for_update()
         r = conn.execute(stmt).mappings().first()
         if r is None:
             return None
@@ -233,12 +237,37 @@ class ScreeningRepository:
             )
         )
 
+    def replace_run_meta(
+        self, conn: Connection, run_id: int, meta: dict[str, Any]
+    ) -> None:
+        """调用方须在同一短事务内持有此 run 的行锁。"""
+
+        conn.execute(
+            update(screening_run).where(screening_run.c.id == run_id).values(meta_json=meta)
+        )
+
+    def merge_post_pipeline_meta_patch(
+        self, run_id: int, execution_token: str, patch: dict[str, Any]
+    ) -> bool:
+        """仅任务的当前拥有者能更新进度；过期任务不会覆盖重领后的状态。"""
+
+        with self._engine.begin() as conn:
+            row = self.get_run(conn, run_id, for_update=True)
+            if row is None:
+                return False
+            meta = dict(row.meta_json or {})
+            if meta.get("post_pipeline_token") != execution_token:
+                return False
+            meta.update(patch)
+            self.replace_run_meta(conn, run_id, meta)
+            return True
+
     def merge_meta_json_patch(self, run_id: int, patch: dict[str, Any]) -> None:
         """合并写入 meta_json（短事务，供异步批跑节流更新进度）。"""
 
         with self._engine.begin() as conn:
             row = conn.execute(
-                select(screening_run.c.meta_json).where(screening_run.c.id == run_id)
+                select(screening_run.c.meta_json).where(screening_run.c.id == run_id).with_for_update()
             ).first()
             base: dict[str, Any] = {}
             if row is not None and row[0] is not None and isinstance(row[0], dict):

@@ -4,7 +4,7 @@ import { Button, Card, Popconfirm, Space, Table, Tag, Tooltip, Typography, messa
 import type { ColumnsType } from "antd/es/table";
 
 /** 与后端 is_post_pipeline_busy 一致：仅这两段视为「仍在跑」 */
-const POST_PIPELINE_BUSY_PHASES = new Set(["starting", "ai_running"]);
+const POST_PIPELINE_BUSY_PHASES = new Set(["starting", "third_lens_done", "third_lens_failed", "third_lens_skipped", "ai_running"]);
 
 /** 与 VALUE_SCREENER_POST_PIPELINE_STALE_MINUTES 默认 45 对齐 */
 const POST_PIPELINE_STALE_MS = 45 * 60 * 1000;
@@ -406,7 +406,7 @@ export default function DataTasksPage() {
       </Typography.Title>
       <Typography.Paragraph type="secondary" className="vs-page-lead">
         管理「一键拉数并入库」产生的批次。批跑成功后，可点「后置任务」手动排队：刷新第三套/三元综合分，并对综合高分 Top N 跑 DCF 与 AI 分析落库（依赖 AI/DCF
-        环境变量）。「后置任务」置灰表示当前 Run 在元数据里仍处于后置流水线的 starting / ai_running，且最近活动时间（含逐只 AI 进度）在
+        环境变量）。「后置任务」置灰表示当前 Run 仍处于排队、第三套处理或 AI 分析阶段，且最近活动时间（含逐只 AI 进度）在
         VALUE_SCREENER_POST_PIPELINE_STALE_MINUTES（默认 45）分钟内；整批 Top N 可能需数小时，只要仍在跑会保持置灰。若 API 重启导致后台线程消失、进度长时间不更新，超过上述分钟数后会自动解锁以便重试。
       </Typography.Paragraph>
       <Card className="vs-surface-card">

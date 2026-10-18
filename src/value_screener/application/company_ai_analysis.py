@@ -5,6 +5,7 @@ import json
 import logging
 import subprocess
 from datetime import date, datetime, timezone
+from math import isfinite
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -39,7 +40,7 @@ _SYSTEM_PROMPT_ZH = """你是一位资深财务分析师与投资顾问（教学
 独立拉取的行情 live_quote，以及可选的简化 DCF 块 dcf（若存在）。
 
 硬性规则：
-1. run_snapshot 中的分数、解释与 provenance 仅反映该次批跑所用数据时点；live_quote 的拉取时刻见其中的 fetched_at，可能与快照不一致。
+1. run_snapshot 中的分数、解释与 provenance 仅反映该次批跑所用数据时点；live_quote 的行情日期以 trade_date/quote_at 为准，可能与快照不一致；未提供时不得推断行情时点。
 2. 若 JSON 含 dcf 字段：其为基于固定假设的机械化折现估算，高度依赖参数与财报代理口径；dcf.ok 为 false 时不得编造每股内在价值或 EV 数字。
 3. 你必须输出 ai_score：0～100 的浮点数，仅表示在**仅依据所给 JSON** 前提下，对「信息完整度、叙事与规则分数（巴菲特/格雷厄姆/第三套/三元等）及 dcf（若有）之间**一致性**」的综合主观判断；**不得**用 ai_score 表达标的是否便宜、是否值得买入；**不是**投资建议，也**不等于**官方基本面打分。
 4. 你必须输出 opportunity_score：0～100 的浮点数，表示在**仅依据所给 JSON** 前提下，对「当前价格相对于所给基本面与估值信号，是否可能具备较显著安全边际 / 是否接近所谓黄金坑机会」的**主观倾向**（非买卖指令）。须综合 run_snapshot 中各规则分、live_quote 与 reference/financials 中可引用的估值相关事实。若 dcf.ok 为 true：**银行/保险等金融业**（或可由 JSON 中行业、主营业务描述合理推断为金融企业）时，须认知 DCF 为粗代理，**不得**仅因「DCF 每股价值低于市价」就将 opportunity_score 打到极低（如低于 40），除非 Graham/市净率/盈利收益率等 JSON 内字段共同支持「显著高估」叙事；非金融企业则可对 DCF 与市价偏离给予更高权重但仍须与规则分交叉校验。
@@ -150,17 +151,27 @@ def _canonical_context_json(context: dict[str, Any]) -> str:
 
 def build_analysis_context(detail: dict[str, Any]) -> dict[str, Any]:
     """与详情 API 同源字段，附加混源说明，供模型与哈希使用。"""
+    # Only deterministic research inputs belong here, never earlier model output.
+    snapshot_fields = {
+        "symbol", "graham_score", "buffett_score", "combined_score", "third_lens_score",
+        "third_lens", "final_triple_score", "coverage_ok", "graham", "buffett", "provenance",
+        "display_name", "company_full_name", "industry", "region", "score_explanation_zh",
+        "trade_cal_date", "financials_end_date", "data_source", "market_cap", "pe_ttm",
+        "net_income_ttm", "dv_ratio", "dv_ttm", "investment_quality", "iq_decision", "iq_decision_label_zh",
+    }
+    snapshot = detail.get("run_snapshot")
+    quote = detail.get("live_quote")
     ctx: dict[str, Any] = {
         "data_mixing_note_zh": (
-            "run_snapshot 来自该次 screening 批跑冻结结果；live_quote 为请求时刻附近独立拉取的行情，"
+            "run_snapshot 来自该次 screening 批跑冻结结果；live_quote 是独立行情，时点以 trade_date/quote_at 为准，"
             "二者时间戳可能不一致。dcf 为可选简化估值块。investment_quality 为同次 run 下规则引擎价值判断（若提供）。"
             "禁止编造上下文中未出现的数值。"
         ),
         "run": detail.get("run"),
-        "run_snapshot": detail.get("run_snapshot"),
+        "run_snapshot": {key: value for key, value in snapshot.items() if key in snapshot_fields} if snapshot is not None else None,
         "reference": detail.get("reference"),
         "financials": detail.get("financials"),
-        "live_quote": detail.get("live_quote"),
+        "live_quote": {key: value for key, value in quote.items() if key != "fetched_at"} if quote is not None else None,
         "dcf": detail.get("dcf"),
         "insurance_research": detail.get("insurance_research"),
         "bank_research": detail.get("bank_research"),
@@ -184,7 +195,7 @@ def _analysis_calendar_date_shanghai(now_utc: datetime) -> date:
 
 
 def _clamp_unit_score(v: float, field_name: str) -> float:
-    if v < 0.0 or v > 100.0:
+    if not isfinite(v) or v < 0.0 or v > 100.0:
         raise CompanyAiUpstreamError(f"模型返回的 {field_name} 超出 0～100 范围")
     return round(float(v), 4)
 

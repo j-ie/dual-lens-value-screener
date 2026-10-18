@@ -18,6 +18,14 @@ class IsPostPipelineBusyTests(unittest.TestCase):
     def test_third_lens_done_not_busy(self) -> None:
         self.assertFalse(is_post_pipeline_busy({"post_pipeline_phase": "third_lens_done"}))
 
+    def test_recent_third_lens_transitions_are_busy(self) -> None:
+        for phase in ("third_lens_done", "third_lens_failed", "third_lens_skipped"):
+            with self.subTest(phase=phase):
+                self.assertTrue(is_post_pipeline_busy({
+                    "post_pipeline_phase": phase,
+                    "post_pipeline_activity_at": datetime.now(timezone.utc).isoformat(),
+                }))
+
     def test_starting_without_timestamps_not_busy(self) -> None:
         self.assertFalse(is_post_pipeline_busy({"post_pipeline_phase": "starting"}))
 
