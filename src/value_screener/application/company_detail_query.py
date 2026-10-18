@@ -1,4 +1,6 @@
 from __future__ import annotations
+from value_screener.domain.insurance_research import build_insurance_research
+from value_screener.domain.bank_research import build_bank_research
 
 import logging
 import os
@@ -25,6 +27,8 @@ from value_screener.application.dcf_financial_sync import (
 from value_screener.infrastructure.settings import AShareIngestionSettings, DcfValuationSettings
 from value_screener.infrastructure.tushare_daily_basic_fetcher import TushareDailyBasicFetcher
 from value_screener.infrastructure.tushare_live_quote_fetcher import TushareLiveQuoteFetcher
+from value_screener.infrastructure.tencent_live_quote_fetcher import TencentLiveQuoteFetcher
+from value_screener.domain.research_guardrails import build_research_guardrails
 
 logger = logging.getLogger(__name__)
 
@@ -108,21 +112,24 @@ def _fetch_live_quote_block(
             if hit is not None and now - hit[0] < ttl:
                 return dict(hit[1])
 
-    if not token:
-        return {
-            "ok": False,
-            "fetched_at": datetime.now().isoformat(),
-            "error": "未配置 TUSHARE_TOKEN",
-            "data": None,
-        }
-
     try:
-        fetcher = TushareLiveQuoteFetcher(
-            token,
-            request_sleep_seconds=sleep_s,
-            fetch_timeout_seconds=_detail_quote_timeout_seconds(),
-        )
-        data = fetcher.fetch_daily_last_bar(ts_code)
+        data = None
+        if token:
+            try:
+                fetcher = TushareLiveQuoteFetcher(
+                    token,
+                    request_sleep_seconds=sleep_s,
+                    fetch_timeout_seconds=_detail_quote_timeout_seconds(),
+                )
+                data = fetcher.fetch_daily_last_bar(ts_code)
+                data.update(source="tushare", quote_kind="daily_bar", price_basis="unadjusted")
+            except Exception as exc:  # provider failures must not expose token-bearing URLs
+                logger.warning("TuShare quote unavailable %s (%s)", ts_code, type(exc).__name__)
+        if data is None:
+            data = TencentLiveQuoteFetcher(
+                fetch_timeout_seconds=_detail_quote_timeout_seconds()
+            ).fetch_daily_last_bar(ts_code)
+        data["freshness"] = "unverified"
         block = {
             "ok": True,
             "fetched_at": datetime.now().isoformat(),
@@ -130,11 +137,11 @@ def _fetch_live_quote_block(
             "data": data,
         }
     except Exception as exc:  # noqa: BLE001
-        logger.warning("live_quote %s: %s", ts_code, exc)
+        logger.warning("live_quote unavailable %s (%s)", ts_code, type(exc).__name__)
         block = {
             "ok": False,
             "fetched_at": datetime.now().isoformat(),
-            "error": str(exc),
+            "error": "行情源不可用或响应无效，请稍后重试",
             "data": None,
         }
 
@@ -301,6 +308,13 @@ class CompanyDetailQueryService:
             "reference": _reference_for_api(ref_row),
             "financials": financials,
             "live_quote": live_quote,
+            "bank_research": build_bank_research(code, (ref_row or {}).get("industry") or enriched.get("industry")),
+            "insurance_research": build_insurance_research(
+                code, (ref_row or {}).get("industry") or enriched.get("industry"), live_quote
+            ),
+            "research_guardrails": build_research_guardrails(
+                (ref_row or {}).get("industry") or enriched.get("industry")
+            ),
         }
         if include_dcf:
             out["dcf"] = _json_safe(dcf_block)

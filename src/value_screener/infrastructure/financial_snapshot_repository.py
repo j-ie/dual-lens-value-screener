@@ -12,6 +12,8 @@ from sqlalchemy.engine import Connection, Engine
 from value_screener.domain.snapshot import StockFinancialSnapshot
 from value_screener.infrastructure.screening_schema import financial_snapshot
 
+SNAPSHOT_CALCULATION_VERSION = "cumulative-ttm-v2"
+
 
 class FinancialSnapshotRepository:
     """财务快照：按 symbol + 报告期 upsert；按 TTL 取最新一行。"""
@@ -44,10 +46,10 @@ class FinancialSnapshotRepository:
         if row is None:
             return None
         raw = row[0]
-        if isinstance(raw, dict):
-            return raw
         if isinstance(raw, str):
-            return json.loads(raw)
+            raw = json.loads(raw)
+        if isinstance(raw, dict) and raw.get("_calculation_version") == SNAPSHOT_CALCULATION_VERSION:
+            return raw
         return None
 
     def upsert_snapshot(
@@ -59,6 +61,7 @@ class FinancialSnapshotRepository:
     ) -> None:
         period = (snap.financials_end_date or "").strip()
         payload = snap.model_dump(mode="json")
+        payload["_calculation_version"] = SNAPSHOT_CALCULATION_VERSION
         h = content_hash
         if h is None:
             h = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:32]

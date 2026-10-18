@@ -67,7 +67,7 @@ class TestInvestmentQualityAnalyzer(unittest.TestCase):
         self.assertEqual(result.decision, InvestmentDecision.REJECT)
         self.assertGreaterEqual(result.metadata.get("hard_risk_count", 0), 3)
 
-    def test_financial_sector_uses_pb_policy(self) -> None:
+    def test_financial_sector_requires_specialized_model(self) -> None:
         result = self.analyzer.analyze(
             CompanyFinancials(
                 name="银行样本",
@@ -81,7 +81,9 @@ class TestInvestmentQualityAnalyzer(unittest.TestCase):
                 pe=100.0,
             )
         )
-        self.assertGreaterEqual(result.module_scores["valuation"], 1)
+        self.assertIsNone(result.module_scores["valuation"])
+        self.assertEqual(result.decision, InvestmentDecision.NOT_APPLICABLE)
+        self.assertIsNone(resolve_worth_buy_decision(result).is_worth_buy)
 
     def test_sparse_single_period_data_should_not_be_penalized_for_missing_history(self) -> None:
         result = self.analyzer.analyze(

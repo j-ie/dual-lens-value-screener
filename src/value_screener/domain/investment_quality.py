@@ -11,6 +11,8 @@ class InvestmentDecision(str, Enum):
     WATCHLIST = "watchlist"
     CAUTIOUS = "cautious"
     REJECT = "reject"
+    NOT_APPLICABLE = "not_applicable"
+    INSUFFICIENT_DATA = "insufficient_data"
 
     @property
     def label_zh(self) -> str:
@@ -19,6 +21,8 @@ class InvestmentDecision(str, Enum):
             InvestmentDecision.WATCHLIST: "跟踪",
             InvestmentDecision.CAUTIOUS: "谨慎",
             InvestmentDecision.REJECT: "排除",
+            InvestmentDecision.NOT_APPLICABLE: "行业不适用",
+            InvestmentDecision.INSUFFICIENT_DATA: "数据不足，无法评价",
         }
         return labels[self]
 
@@ -66,11 +70,11 @@ class CompanyFinancials:
 @dataclass(frozen=True, slots=True)
 class AnalysisResult:
     company_name: str
-    total_score: int
-    module_scores: dict[str, int]
+    total_score: int | None
+    module_scores: dict[str, int | None]
     decision: InvestmentDecision
     decision_label_zh: str
-    is_undervalued: bool
+    is_undervalued: bool | None
     reasons: tuple[str, ...] = ()
     risk_flags: tuple[RiskFlag, ...] = ()
     metadata: dict[str, object] = field(default_factory=dict)
@@ -78,12 +82,18 @@ class AnalysisResult:
 
 @dataclass(frozen=True, slots=True)
 class WorthBuyDecision:
-    is_worth_buy: bool
+    is_worth_buy: bool | None
     label_zh: str
     reason_codes: tuple[str, ...] = ()
 
 
 def resolve_worth_buy_decision(result: AnalysisResult) -> WorthBuyDecision:
+    if result.decision in (InvestmentDecision.NOT_APPLICABLE, InvestmentDecision.INSUFFICIENT_DATA):
+        return WorthBuyDecision(
+            is_worth_buy=None,
+            label_zh="无法评价",
+            reason_codes=(result.decision.value,),
+        )
     hard_risk_count = int(result.metadata.get("hard_risk_count", len(result.risk_flags)) or 0)
     reason_codes: list[str] = []
     if result.decision is InvestmentDecision.BUY:
@@ -124,6 +134,19 @@ def resolve_worth_buy_decision(result: AnalysisResult) -> WorthBuyDecision:
 
 class InvestmentQualityAnalyzer:
     def analyze(self, company: CompanyFinancials) -> AnalysisResult:
+        if company.sector_kind is DcfSectorKind.FINANCIAL:
+            return AnalysisResult(
+                company_name=company.name,
+                total_score=None,
+                module_scores={key: None for key in (
+                    "growth", "profitability", "balance_sheet", "cashflow", "return_metrics", "valuation"
+                )},
+                decision=InvestmentDecision.NOT_APPLICABLE,
+                decision_label_zh=InvestmentDecision.NOT_APPLICABLE.label_zh,
+                is_undervalued=None,
+                reasons=("金融行业不适用通用投资质量模型；需信用风险、资本或偿付能力及行业估值证据。",),
+                metadata={"hard_risk_count": 0, "applicable": False, "sector_kind": "financial"},
+            )
         module_outputs = {
             "growth": self._score_growth(company),
             "profitability": self._score_profitability(company),
@@ -239,7 +262,9 @@ class InvestmentQualityAnalyzer:
         inv_g = self._growth_rate(company.inventory)
         cash = self._latest(company.cash)
         short_debt = self._latest(company.short_debt)
-        if cash >= short_debt:
+        if not company.cash or not company.short_debt:
+            reasons.append("现金/短期债务数据不足，未评价覆盖能力")
+        elif cash >= short_debt:
             score += 2
             reasons.append("现金可覆盖短期债务")
         else:
@@ -259,7 +284,9 @@ class InvestmentQualityAnalyzer:
                 reasons.append("存货增速快于收入增速")
         net_assets = self._latest(company.net_assets)
         goodwill = self._latest(company.goodwill)
-        if net_assets > 0:
+        if not company.goodwill or not company.net_assets:
+            reasons.append("商誉/净资产数据不足，未评价商誉占比")
+        elif net_assets > 0:
             ratio = goodwill / net_assets
             if ratio < 0.2:
                 score += 1
@@ -267,7 +294,9 @@ class InvestmentQualityAnalyzer:
                 score -= 2
                 reasons.append("商誉占净资产比重过高")
         alr = self._latest(company.asset_liability_ratio)
-        if alr <= 60:
+        if not company.asset_liability_ratio:
+            reasons.append("资产负债率数据不足，未计分")
+        elif alr <= 60:
             score += 1
         elif alr > 75:
             score -= 2
@@ -286,7 +315,9 @@ class InvestmentQualityAnalyzer:
             reasons.append("经营现金流存在不稳定或为负")
         np_latest = self._latest(company.net_profit)
         ocf_latest = self._latest(company.operating_cashflow)
-        if np_latest != 0:
+        if not company.net_profit or not company.operating_cashflow:
+            reasons.append("经营现金流/净利润数据不足，未评价匹配程度")
+        elif np_latest != 0:
             ratio = ocf_latest / np_latest
             if ratio >= 0.8:
                 score += 2
@@ -360,7 +391,7 @@ class InvestmentQualityAnalyzer:
 
     def _collect_risk_flags(self, company: CompanyFinancials) -> tuple[RiskFlag, ...]:
         flags: list[RiskFlag] = []
-        if self._latest(company.cash) < self._latest(company.short_debt):
+        if company.cash and company.short_debt and self._latest(company.cash) < self._latest(company.short_debt):
             flags.append(RiskFlag("cash_short_debt_mismatch", 2, "现金小于短期债务"))
         if self._latest(company.operating_cashflow) < 0:
             flags.append(RiskFlag("negative_operating_cashflow", 2, "最近一期经营现金流为负"))
@@ -373,7 +404,7 @@ class InvestmentQualityAnalyzer:
             flags.append(RiskFlag("inventory_growth_too_fast", 2, "存货增速显著高于收入增速"))
         np_latest = self._latest(company.net_profit)
         nr_latest = self._latest(company.non_recurring_net_profit)
-        if np_latest > 0 and nr_latest < np_latest * 0.5:
+        if company.non_recurring_net_profit and np_latest > 0 and nr_latest < np_latest * 0.5:
             flags.append(RiskFlag("weak_non_recurring_profit", 2, "扣非净利润明显低于净利润"))
         net_assets = self._latest(company.net_assets)
         if net_assets > 0 and self._latest(company.goodwill) / net_assets > 0.5:

@@ -12,6 +12,8 @@ from value_screener.application.financial_statement_window import DEFAULT_FINANC
 from value_screener.application.investment_quality_view import attach_investment_quality_for_result_row
 from value_screener.application.result_enrichment import enrich_screening_result_row
 from value_screener.domain.combined_ranking_params import CombinedRankingParams
+from value_screener.domain.dcf_sector_policy import DcfSectorKind, resolve_dcf_sector_kind
+from value_screener.domain.financial_ttm import cumulative_ttm
 from value_screener.domain.investment_quality import InvestmentQualityAnalyzer
 from value_screener.infrastructure.factory import build_composite_provider
 from value_screener.infrastructure.fetch_types import SymbolFetchFailure
@@ -267,18 +269,8 @@ def pick_float(*vals: Any) -> float | None:
 
 
 def sum_latest_n(rows: list[dict[str, Any]], key: str, n: int = 4) -> float | None:
-    values: list[float] = []
-    for row in rows[: max(1, n)]:
-        v = row.get(key)
-        if v is None:
-            continue
-        try:
-            values.append(float(v))
-        except (TypeError, ValueError):
-            continue
-    if not values:
-        return None
-    return float(sum(values))
+    """Compatibility wrapper for cumulative statements; n is not a row-sum limit."""
+    return cumulative_ttm(rows, key)
 
 
 def sum_latest_n_first_key(
@@ -286,28 +278,8 @@ def sum_latest_n_first_key(
     keys: tuple[str, ...],
     n: int = 4,
 ) -> float | None:
-    """
-    各报告期按 keys 顺序取第一个可用数值再求和。
-    用于 TuShare 并存字段：如 total_revenue / revenue；n_cashflow_act / n_cash_flow_act（历史误写）。
-    """
-
-    values: list[float] = []
-    for row in rows[: max(1, n)]:
-        picked: float | None = None
-        for key in keys:
-            v = row.get(key)
-            if v is None:
-                continue
-            try:
-                picked = float(v)
-            except (TypeError, ValueError):
-                continue
-            break
-        if picked is not None:
-            values.append(picked)
-    if not values:
-        return None
-    return float(sum(values))
+    """Equivalent field aliases are selected per period before reconstructing TTM."""
+    return cumulative_ttm(rows, keys)
 
 
 def _interest_bearing_debt_from_balance_row(bal: dict[str, Any]) -> float | None:
@@ -395,8 +367,8 @@ def hydrate_run_fact_from_db(
     ).strip() or None
 
     bal = fs_repo.list_recent_balance(conn, ts_code, limit=1)
-    inc = fs_repo.list_recent_income(conn, ts_code, limit=4)
-    cf = fs_repo.list_recent_cashflow(conn, ts_code, limit=4)
+    inc = fs_repo.list_recent_income(conn, ts_code, limit=8)
+    cf = fs_repo.list_recent_cashflow(conn, ts_code, limit=8)
     bal0 = merge_core_columns_with_payload(bal[0]) if bal else {}
     inc_rows = [merge_core_columns_with_payload(r) for r in inc]
     cf_rows = [merge_core_columns_with_payload(r) for r in cf]
@@ -491,9 +463,10 @@ def compute_investment_quality_for_run_symbol(
         )
         if not hydrated_industry:
             return None
-        if missing_required_iq_fields(hydrated_run_fact):
+        financial = resolve_dcf_sector_kind(hydrated_industry) is DcfSectorKind.FINANCIAL
+        if not financial and missing_required_iq_fields(hydrated_run_fact):
             hydrated_run_fact = enrich_run_fact_from_provider_snapshot(code, hydrated_run_fact)
-        if missing_required_iq_fields(hydrated_run_fact):
+        if not financial and missing_required_iq_fields(hydrated_run_fact):
             return None
         analyzer = InvestmentQualityAnalyzer()
         row_for_iq = dict(row)

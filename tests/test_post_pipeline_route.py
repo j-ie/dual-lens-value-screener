@@ -55,7 +55,8 @@ class PostPipelineRouteTests(unittest.TestCase):
                 r = client.post("/api/v1/runs/18/post-pipeline")
         self.assertEqual(r.status_code, 400)
 
-    def test_409_when_pipeline_busy(self) -> None:
+    @patch("value_screener.interfaces.runs.run_post_full_batch_pipeline_background")
+    def test_409_when_pipeline_busy(self, mock_bg: MagicMock) -> None:
         engine = MagicMock()
         conn = MagicMock()
         engine.connect.return_value.__enter__.return_value = conn
@@ -71,6 +72,25 @@ class PostPipelineRouteTests(unittest.TestCase):
                 client = TestClient(app)
                 r = client.post("/api/v1/runs/18/post-pipeline")
         self.assertEqual(r.status_code, 409)
+        self.assertIn("正在执行", r.json()["detail"])
+        mock_bg.assert_not_called()
+
+    @patch("value_screener.interfaces.runs.run_post_full_batch_pipeline_background")
+    def test_409_with_recent_activity_or_starting(self, mock_bg: MagicMock) -> None:
+        engine = MagicMock()
+        old = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+        for phase in ("starting", "ai_running"):
+            with self.subTest(phase=phase), patch(
+                "value_screener.interfaces.runs.get_engine", return_value=engine
+            ), patch("value_screener.interfaces.runs.ScreeningRepository") as Repo:
+                Repo.return_value.get_run.return_value = _row(meta={
+                    "post_pipeline_phase": phase,
+                    "post_pipeline_started_at": old,
+                    "post_pipeline_activity_at": datetime.now(timezone.utc).isoformat(),
+                })
+                response = TestClient(app).post("/api/v1/runs/18/post-pipeline")
+                self.assertEqual(response.status_code, 409)
+                mock_bg.assert_not_called()
 
     @patch("value_screener.interfaces.runs.run_post_full_batch_pipeline_background")
     def test_202_when_busy_but_stale(self, _mock_bg: MagicMock) -> None:
@@ -90,6 +110,7 @@ class PostPipelineRouteTests(unittest.TestCase):
                 client = TestClient(app)
                 r = client.post("/api/v1/runs/18/post-pipeline")
         self.assertEqual(r.status_code, 202)
+        _mock_bg.assert_called_once_with(18)
 
     @patch("value_screener.interfaces.runs.run_post_full_batch_pipeline_background")
     def test_202_when_third_lens_transient_phase(self, _mock_bg: MagicMock) -> None:
@@ -122,3 +143,4 @@ class PostPipelineRouteTests(unittest.TestCase):
         body = r.json()
         self.assertEqual(body.get("run_id"), 18)
         self.assertEqual(body.get("status"), "accepted")
+        _mock_bg.assert_called_once_with(18)

@@ -285,3 +285,43 @@ body {
   background: var(--vs-surface-muted);
   margin-top: 12px;
 }
+
+/* 宽表与原始证据在自身区域滚动，保留全部列和原文。 */
+.vs-data-table .ant-table-content,
+.ai-narrative-md pre {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+@media (max-width: 720px) {
+  .vs-top-inner {
+    padding: 16px;
+  }
+
+  .vs-main-segmented.ant-segmented {
+    width: 100%;
+    min-width: 0;
+    border-radius: 16px !important;
+  }
+
+  .vs-main-segmented .ant-segmented-group {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .vs-main-segmented .ant-segmented-thumb {
+    display: none;
+  }
+
+  .vs-main-segmented.ant-segmented .ant-segmented-item {
+    padding: 8px 10px !important;
+  }
+
+  .vs-app-content {
+    padding: 16px 12px 40px;
+  }
+
+  .vs-surface-card.ant-card .ant-card-body {
+    padding: 16px !important;
+  }
+}

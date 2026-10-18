@@ -36,10 +36,11 @@ def test_proxy_current_liabilities_uses_payables_when_no_accounts_pay() -> None:
 
 def test_sum_latest_n_first_key_prefers_total_revenue() -> None:
     rows = [
-        {"total_revenue": 100.0, "revenue": 1.0},
-        {"revenue": 50.0},
+        {"end_date": "20250331", "total_revenue": 120.0, "revenue": 1.0},
+        {"end_date": "20241231", "revenue": 400.0},
+        {"end_date": "20240331", "revenue": 100.0},
     ]
-    assert sum_latest_n_first_key(rows, ("total_revenue", "revenue"), n=4) == 150.0
+    assert sum_latest_n_first_key(rows, ("total_revenue", "revenue"), n=4) == 420.0
 
 
 def test_interest_bearing_debt_sums_st_lt_from_payload() -> None:

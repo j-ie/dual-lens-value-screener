@@ -4,6 +4,8 @@ import { Alert, Button, Card, Descriptions, Space, Spin, Table, Typography, mess
 import type { ColumnsType } from "antd/es/table";
 import { AiAnalysisSections } from "./components/AiAnalysisSections";
 import { DcfSnapshotCard } from "./components/DcfSnapshotCard";
+import { InsuranceResearchCard, type InsuranceResearch } from "./components/InsuranceResearchCard";
+import { BankResearchCard, type BankResearch } from "./components/BankResearchCard";
 
 const IncomeComboChart = lazy(async () => {
   const m = await import("./IncomeComboChart");
@@ -35,7 +37,7 @@ type CompanyAiAnalysisResponse = {
   narrative_markdown: string;
   ai_score: number;
   ai_score_rationale?: string;
-  opportunity_score: number;
+  opportunity_score: number | null;
   opportunity_score_rationale?: string;
   dcf_snapshot?: CompanyDcfBlock | null;
   meta: CompanyAiAnalysisMeta;
@@ -90,27 +92,31 @@ type CompanyDetailResponse = {
     cashflow: Record<string, unknown>[];
   };
   live_quote: LiveQuoteBlock;
+  insurance_research?: InsuranceResearch | null;
+  bank_research?: BankResearch | null;
+  research_guardrails?: { sector?: string };
   dcf?: CompanyDcfBlock | null;
   persisted_ai_analysis?: PersistedAiAnalysisBlock | null;
 };
 
 type DetailInvestmentQuality = {
-  total_score: number;
+  total_score: number | null;
   decision: string;
   decision_label_zh: string;
-  is_undervalued: boolean;
-  is_worth_buy?: boolean;
+  is_undervalued: boolean | null;
+  is_worth_buy?: boolean | null;
   worth_buy_label_zh?: string;
   worth_buy_reason_codes?: string[];
-  module_scores: Record<string, number>;
+  module_scores: Record<string, number | null>;
   reasons: string[];
   risk_flags: Array<{ code: string; severity: number; message: string }>;
 };
 
 const EMPTY = "—";
-const IQ_CACHE_PREFIX = "vs:detail:iq:";
-const AI_CACHE_PREFIX = "vs:detail:ai:";
-const DCF_CACHE_PREFIX = "vs:detail:dcf:";
+const AI_PROMPT_VERSION = "v9-correctness";
+const IQ_CACHE_PREFIX = "vs:detail:iq:v9-correctness:";
+const AI_CACHE_PREFIX = "vs:detail:ai:v9-correctness:";
+const DCF_CACHE_PREFIX = "vs:detail:dcf:v9-correctness:";
 
 function buildIqCacheKey(runId: string, tsCode: string): string {
   return `${IQ_CACHE_PREFIX}${runId}:${tsCode}`;
@@ -216,7 +222,7 @@ export default function CompanyDetailPage() {
       const aiRaw = window.localStorage.getItem(buildAiCacheKey(runId, code));
       if (aiRaw) {
         const aiParsed = JSON.parse(aiRaw) as { ai_result?: CompanyAiAnalysisResponse };
-        if (aiParsed && aiParsed.ai_result) {
+        if (aiParsed?.ai_result?.meta?.prompt_version === AI_PROMPT_VERSION) {
           setAiResult(aiParsed.ai_result);
         }
       }
@@ -253,7 +259,7 @@ export default function CompanyDetailPage() {
       };
     }
     const p = detail?.persisted_ai_analysis;
-    if (p) {
+    if (p && p.prompt_version === AI_PROMPT_VERSION) {
       return {
         kind: "persisted" as const,
         data: {
@@ -437,6 +443,7 @@ export default function CompanyDetailPage() {
   };
 
   const snap = detail?.run_snapshot;
+  const financialSector = detail?.research_guardrails?.sector === "financial" || Boolean(detail?.bank_research || detail?.insurance_research);
   const displayDcf = dcfResult ?? detail?.dcf ?? null;
   const incomeCols: ColumnsType<Record<string, unknown>> = [
     { title: "报告期", dataIndex: "end_date", width: 100 },
@@ -471,6 +478,9 @@ export default function CompanyDetailPage() {
         本页聚合该次 Run 的冻结筛分快照、行情与财报摘要；AI 与 DCF 需手动触发。
       </Typography.Paragraph>
 
+      <InsuranceResearchCard data={detail?.insurance_research} />
+      <BankResearchCard data={detail?.bank_research} />
+      {detail?.persisted_ai_analysis && detail.persisted_ai_analysis.prompt_version !== AI_PROMPT_VERSION && <Alert type="info" message="已有分析使用旧数据与策略口径，请重新生成。历史记录仍可查看。" />}
       <Card className="vs-surface-card" loading={loading} style={{ marginBottom: 16 }}>
         {!detail ? null : (
           <>
@@ -482,12 +492,12 @@ export default function CompanyDetailPage() {
             <Descriptions bordered size="small" column={2}>
               <Descriptions.Item label="代码">{String(snap?.symbol ?? EMPTY)}</Descriptions.Item>
               <Descriptions.Item label="名称">{String(snap?.display_name ?? EMPTY)}</Descriptions.Item>
-              <Descriptions.Item label="巴菲特分">{fmtNum(snap?.buffett_score)}</Descriptions.Item>
-              <Descriptions.Item label="格雷厄姆分">{fmtNum(snap?.graham_score)}</Descriptions.Item>
-              <Descriptions.Item label="综合分（双维）">{fmtNum(snap?.combined_score)}</Descriptions.Item>
-              <Descriptions.Item label="第三套分">{fmtNum(snap?.third_lens_score)}</Descriptions.Item>
-              <Descriptions.Item label="三元综合">{fmtNum(snap?.final_triple_score)}</Descriptions.Item>
-              <Descriptions.Item label="数据覆盖">{snap?.coverage_ok === false ? "不足" : "足"}</Descriptions.Item>
+              <Descriptions.Item label="巴菲特分">{financialSector ? "不适用" : fmtNum(snap?.buffett_score)}</Descriptions.Item>
+              <Descriptions.Item label="格雷厄姆分">{financialSector ? "不适用" : fmtNum(snap?.graham_score)}</Descriptions.Item>
+              <Descriptions.Item label="综合分（双维）">{financialSector ? "不参与排名" : fmtNum(snap?.combined_score)}</Descriptions.Item>
+              <Descriptions.Item label="第三套分">{financialSector ? "不适用" : fmtNum(snap?.third_lens_score)}</Descriptions.Item>
+              <Descriptions.Item label="三元综合">{financialSector ? "不参与排名" : fmtNum(snap?.final_triple_score)}</Descriptions.Item>
+              <Descriptions.Item label="数据覆盖">{financialSector ? "需行业专用评价" : snap?.coverage_ok === false ? "不足" : "足"}</Descriptions.Item>
               <Descriptions.Item label="数据时间" span={2}>
                 {[
                   snap?.trade_cal_date ? `市值日 ${String(snap.trade_cal_date)}` : "",
@@ -498,7 +508,7 @@ export default function CompanyDetailPage() {
                   .join("；") || EMPTY}
               </Descriptions.Item>
               <Descriptions.Item label="分数解释" span={2}>
-                {String(snap?.score_explanation_zh ?? EMPTY)}
+                {financialSector ? "原 Run 的通用分数保留为历史记录；当前金融行业不使用这些分数判断买入或参与综合排名。" : String(snap?.score_explanation_zh ?? EMPTY)}
               </Descriptions.Item>
             </Descriptions>
 
@@ -519,9 +529,9 @@ export default function CompanyDetailPage() {
               <>
                 <Descriptions bordered size="small" column={2}>
                   <Descriptions.Item label="结论">{iqResult.decision_label_zh}</Descriptions.Item>
-                  <Descriptions.Item label="是否低估">{iqResult.is_undervalued ? "是" : "否"}</Descriptions.Item>
+                  <Descriptions.Item label="是否低估">{iqResult.is_undervalued == null ? "无法判断" : iqResult.is_undervalued ? "是" : "否"}</Descriptions.Item>
                   <Descriptions.Item label="是否值得买入">
-                    {iqResult.worth_buy_label_zh ?? (iqResult.is_worth_buy ? "值得买入" : "谨慎观察")}
+                    {iqResult.worth_buy_label_zh ?? (iqResult.is_worth_buy == null ? "无法判断" : iqResult.is_worth_buy ? "值得买入" : "谨慎观察")}
                   </Descriptions.Item>
                   <Descriptions.Item label="总分">{fmtNum(iqResult.total_score)}</Descriptions.Item>
                   <Descriptions.Item label="判定依据码" span={2}>

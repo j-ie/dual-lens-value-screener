@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, NamedTuple
 import pandas as pd
 
 from value_screener.domain.snapshot import StockFinancialSnapshot
+from value_screener.domain.financial_ttm import cumulative_ttm
 from value_screener.infrastructure.akshare_provider import em_spot_dividend_yield_percent_map
 from value_screener.infrastructure.fetch_types import SymbolFetchFailure
 from value_screener.infrastructure.provider_protocol import FetchSnapshotProgressCallback
@@ -347,14 +348,16 @@ class TushareAShareProvider:
 
         inc = pro.income(
             ts_code=ts_code,
-            fields="end_date,n_income_attr_p,total_revenue,revenue",
-            limit=4,
+            fields="end_date,ann_date,f_ann_date,report_type,n_income_attr_p,total_revenue,revenue",
+            limit=16,
         )
-        cf = pro.cashflow(ts_code=ts_code, fields="end_date,n_cashflow_act", limit=4)
+        cf = pro.cashflow(
+            ts_code=ts_code,
+            fields="end_date,ann_date,f_ann_date,report_type,n_cashflow_act",
+            limit=16,
+        )
         ni_ttm = _sum_last_n(inc, "n_income_attr_p", 4)
-        rev_ttm = _sum_last_n(inc, "total_revenue", 4)
-        if rev_ttm is None:
-            rev_ttm = _sum_last_n(inc, "revenue", 4)
+        rev_ttm = _sum_last_n(inc, ("total_revenue", "revenue"), 4)
         ocf_col = _pick_cashflow_col(cf)
         ocf_ttm = _sum_last_n(cf, ocf_col, 4) if ocf_col else None
 
@@ -404,16 +407,11 @@ def _pick_cashflow_col(df: pd.DataFrame | None) -> str | None:
     return None
 
 
-def _sum_last_n(df: pd.DataFrame | None, col: str, n: int) -> float | None:
-    if df is None or df.empty or col not in df.columns:
+def _sum_last_n(df: pd.DataFrame | None, col: str | tuple[str, ...], n: int) -> float | None:
+    """Compatibility wrapper; a TTM requires matching periods, not n rows."""
+    if df is None or df.empty:
         return None
-    work = df.copy()
-    if "end_date" in work.columns:
-        work = work.sort_values("end_date", ascending=False)
-    series = pd.to_numeric(work[col], errors="coerce").dropna().head(n)
-    if series.empty:
-        return None
-    return float(series.sum())
+    return cumulative_ttm(df.to_dict("records"), col)
 
 
 def _finite_non_neg(v: object) -> float | None:

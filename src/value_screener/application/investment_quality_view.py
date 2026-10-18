@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 from value_screener.domain.dcf_sector_policy import resolve_dcf_sector_kind
 from value_screener.domain.investment_quality import (
     CompanyFinancials,
     InvestmentQualityAnalyzer,
+    InvestmentDecision,
     resolve_worth_buy_decision,
 )
 from value_screener.domain.snapshot import StockFinancialSnapshot
@@ -72,16 +74,9 @@ def build_investment_quality_from_snapshot(
             sector_kind=resolve_dcf_sector_kind(industry, ts_code=ts_code),
             revenue=(float(snap.revenue_ttm),) if snap.revenue_ttm is not None else (),
             net_profit=(float(snap.net_income_ttm),) if snap.net_income_ttm is not None else (),
-            non_recurring_net_profit=(float(snap.net_income_ttm),) if snap.net_income_ttm is not None else (),
             net_margin=(float(net_margin_pct),) if net_margin_pct is not None else (),
             operating_cashflow=(
                 (float(snap.operating_cash_flow_ttm),) if snap.operating_cash_flow_ttm is not None else ()
-            ),
-            cash=(float(snap.total_current_assets),) if snap.total_current_assets is not None else (),
-            short_debt=(
-                (float(snap.total_current_liabilities),)
-                if snap.total_current_liabilities is not None
-                else ()
             ),
             interest_bearing_debt=(
                 (float(snap.interest_bearing_debt),) if snap.interest_bearing_debt is not None else ()
@@ -95,6 +90,25 @@ def build_investment_quality_from_snapshot(
             pb=pb,
         )
     )
+    if result.decision is not InvestmentDecision.NOT_APPLICABLE:
+        applicable_scores = {**result.module_scores, "growth": None, "profitability": None}
+        result = replace(
+            result,
+            total_score=sum(value for value in applicable_scores.values() if value is not None),
+            decision=InvestmentDecision.INSUFFICIENT_DATA,
+            decision_label_zh=InvestmentDecision.INSUFFICIENT_DATA.label_zh,
+            is_undervalued=None,
+            module_scores=applicable_scores,
+            reasons=result.reasons + (
+                "快照只含单期 TTM，缺乏可比历史，成长和盈利趋势不可评价；分数仅为已知指标的小计。",
+                "未提供扣非归母净利润、货币资金及短期有息债务，未用归母净利润或流动资产负债替代。",
+            ),
+            metadata={
+                **result.metadata,
+                "data_status": "single_period_partial",
+                "missing_fields": ["non_recurring_net_profit", "cash", "short_debt", "comparable_history"],
+            },
+        )
     worth_buy = resolve_worth_buy_decision(result)
     return {
         "total_score": result.total_score,
@@ -109,7 +123,7 @@ def build_investment_quality_from_snapshot(
         "risk_flags": [
             {"code": f.code, "severity": f.severity, "message": f.message} for f in result.risk_flags
         ],
-        "metadata": result.metadata,
+        "metadata": {**result.metadata, "industry": industry},
     }
 
 

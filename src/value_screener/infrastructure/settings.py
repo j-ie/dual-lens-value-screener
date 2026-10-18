@@ -88,6 +88,8 @@ class CompanyAiAnalysisSettings:
     model: str | None
     cache_ttl_seconds: int
     timeout_seconds: float
+    provider: str = "openai"
+    codex_command: str = "codex"
 
     @classmethod
     def from_env(cls) -> CompanyAiAnalysisSettings:
@@ -108,6 +110,8 @@ class CompanyAiAnalysisSettings:
         timeout_s = max(5.0, min(timeout_s, 600.0))
         return cls(
             enabled=_env_truthy("VALUE_SCREENER_AI_ENABLED"),
+            provider=os.environ.get("VALUE_SCREENER_AI_PROVIDER", "openai").strip(),
+            codex_command=os.environ.get("VALUE_SCREENER_CODEX_COMMAND", "codex").strip(),
             api_key=api_key,
             base_url=base_url,
             model=model,
@@ -116,6 +120,8 @@ class CompanyAiAnalysisSettings:
         )
 
     def is_ready(self) -> bool:
+        if self.provider == "codex":
+            return bool(self.enabled and self.model and self.codex_command)
         return bool(
             self.enabled
             and self.api_key
@@ -126,6 +132,8 @@ class CompanyAiAnalysisSettings:
     def readiness_gaps_zh(self) -> list[str]:
         """用于 503 提示（不含密钥）；说明缺哪几项或开关未打开。"""
         gaps: list[str] = []
+        if self.provider == "codex":
+            return [] if self.is_ready() else ["Codex 需要启用 AI、配置模型和命令，并在服务账号下登录"]
         if not self.enabled:
             gaps.append("VALUE_SCREENER_AI_ENABLED 未设为 1 / true / yes / on（当前视为关闭）")
         if not self.api_key:

@@ -10,6 +10,7 @@ from typing import Any
 import pandas as pd
 
 from value_screener.domain.snapshot import StockFinancialSnapshot
+from value_screener.domain.financial_ttm import cumulative_ttm
 from value_screener.infrastructure.fetch_types import SymbolFetchFailure
 from value_screener.infrastructure.provider_protocol import FetchSnapshotProgressCallback
 from value_screener.infrastructure.symbol_normalize import to_ak_symbol, to_ts_code
@@ -145,7 +146,7 @@ class AkShareAShareProvider:
 
         inc = self._ak.stock_profit_sheet_by_report_em(symbol=sym)
         cf = self._ak.stock_cash_flow_sheet_by_report_em(symbol=sym)
-        ni_ttm = _ttm_sum(inc, ("净利润", "归属于母公司所有者的净利润"))
+        ni_ttm = _ttm_sum(inc, ("归属于母公司所有者的净利润", "归属于母公司股东的净利润"))
         rev_ttm = _ttm_sum(inc, ("营业总收入", "营业收入"))
         ocf_ttm = _ttm_sum(cf, ("经营活动产生的现金流量净额",))
 
@@ -316,10 +317,6 @@ def _ttm_sum(df: pd.DataFrame | None, exact_names: tuple[str, ...]) -> float | N
             break
     if vcol is None:
         return None
-    work = df[[pcol, vcol]].copy() if pcol else df[[vcol]].copy()
-    if pcol:
-        work = work.sort_values(pcol, ascending=False)
-    series = pd.to_numeric(work[vcol], errors="coerce").dropna().head(4)
-    if series.empty:
+    if pcol is None:
         return None
-    return float(series.sum())
+    return cumulative_ttm(df.to_dict("records"), vcol, period_key=pcol)

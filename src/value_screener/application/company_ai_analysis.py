@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import subprocess
 from datetime import date, datetime, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -23,10 +24,15 @@ from value_screener.infrastructure.ai_analysis_cache import (
 )
 from value_screener.infrastructure.company_ai_analysis_repository import CompanyAiAnalysisRepository
 from value_screener.infrastructure.settings import CompanyAiAnalysisSettings
+from value_screener.infrastructure.structured_analysis import (
+    StructuredAnalysisUnavailableError,
+    invoke_structured_analysis,
+)
+from value_screener.domain.research_guardrails import build_research_guardrails
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "v5"
+PROMPT_VERSION = "v9-correctness"
 
 _SYSTEM_PROMPT_ZH = """你是一位资深财务分析师与投资顾问（教学/信息用途）。用户将提供一段 JSON，
 其中包含某次股票筛选批跑的冻结快照 run_snapshot、公司主数据 reference、三大报表摘要 financials、
@@ -44,7 +50,14 @@ _SYSTEM_PROMPT_ZH = """你是一位资深财务分析师与投资顾问（教学
    若 run_snapshot 中已出现 `pe_ttm`、`net_income_ttm`、`market_cap` 等键且值为数字，则视为已提供，可引用并说明其为批跑冻结时点口径（非实时行情）。
 9. 输出须客观，避免「必涨」「稳赚」「必买」等承诺式表述。
 10. 回答面向专业投资者教育场景，不构成任何投资建议。
-11. 若 JSON 含 `investment_quality`：其为系统规则引擎输出的结构化价值判断（含结论、模块分、风险标记等），**非**大模型生成；你必须在摘要、`investment_quality_commentary`、与规则筛分对照及完整叙述中显式讨论该块与 Buffett/Graham/第三套/三元等分数的关系或张力，不得编造该块中未出现的字段或数值。若不含该键或值为 null，则写明「本次上下文未提供规则化价值判断数据」。"""
+11. 若 JSON 含 `investment_quality`：其为系统规则引擎输出的结构化价值判断（含结论、模块分、风险标记等），**非**大模型生成；你必须在摘要、`investment_quality_commentary`、与规则筛分对照及完整叙述中显式讨论该块与 Buffett/Graham/第三套/三元等分数的关系或张力，不得编造该块中未出现的字段或数值。若不含该键或值为 null，则写明「本次上下文未提供规则化价值判断数据」。
+12. research_guardrails 为研究边界，优先于上述评分倾向：not_cross_checked 不得写成双源验证通过；主备切换不等于交叉验证。金融行业的 restricted_metrics 及通用评分不能单独支持财务好坏、跨行业排名或买入结论；DCF 只作假设情景，不得称作目标价。必须说明 required_evidence 中尚未提供的数据；缺乏安全边际证据应写无法判断，不能因提示词要求分数就暗示确定性。freshness=unverified 时不得凭 fetched_at 声称最新行情，须引用 trade_date/quote_at。"""
+
+
+_SYSTEM_PROMPT_ZH += """\n13. 银行专用规则：bank_research 为人工核对的公告快照，必须使用其报告期、实体、年化状态、分母与原文页码。区分净息差与净利差、集团与本行、高级法与权重法；比较基期以 comparison 为准，不把上年末或上年全年写成同比。不得将未收录的数据当成零。银行机会分由服务端置空，不能在叙述里另给机会分或买入结论；须说明信用风险、资本约束、估值情景及尚缺证据。run_snapshot 是历史冻结规则，investment_quality 是本次规则重算；二者不可混作同一版本，金融业通用规则结论不适用时明确指出。"""
+
+_SYSTEM_PROMPT_ZH += """\n14. 保险专用规则：insurance_research 为有日期和原文页码的公告摘录。区分集团/寿险、半年/全年、未年化收益率和 NBV 价值率分母。仅对照原文不等于独立双源核验。
+15. 所有金融行业（包括证券、多元金融、信托，不论是否有专用卡片）统一禁止依据通用分给出机会分或买入结论，opportunity_score 必须为 null，说明资本约束及信用风险证据缺口。此规则优先于第 4 条。investment_quality 为 not_applicable 或 insufficient_data 时不得把 null 当零分或否定结论；单期指标小计不能代替完整质量判断。"""
 
 
 class CompanyAiDetailError(Exception):
@@ -125,8 +138,8 @@ class LlmCompanyAnalysisSchema(BaseModel):
         description="0～100，仅信息完整度与规则分/DCF/叙述一致性，非便宜度或买卖建议",
     )
     ai_score_rationale: str = Field(default="", description="1～2 句中文简述一致性给分理由")
-    opportunity_score: float = Field(
-        description="0～100，安全边际/黄金坑机会主观倾向，金融业勿单押简化DCF，非买卖建议",
+    opportunity_score: float | None = Field(
+        description="非金融行业为0～100的机会倾向，金融行业必须为null；非买卖建议",
     )
     opportunity_score_rationale: str = Field(default="", description="1～2 句中文简述机会倾向理由")
 
@@ -149,6 +162,12 @@ def build_analysis_context(detail: dict[str, Any]) -> dict[str, Any]:
         "financials": detail.get("financials"),
         "live_quote": detail.get("live_quote"),
         "dcf": detail.get("dcf"),
+        "insurance_research": detail.get("insurance_research"),
+        "bank_research": detail.get("bank_research"),
+        "research_guardrails": build_research_guardrails(
+            (detail.get("reference") or {}).get("industry")
+            or (detail.get("run_snapshot") or {}).get("industry")
+        ),
     }
     if "investment_quality" in detail:
         ctx["investment_quality"] = detail.get("investment_quality")
@@ -176,33 +195,15 @@ def _invoke_structured_llm(
     context_json: str,
 ) -> LlmCompanyAnalysisSchema:
     try:
-        from langchain_core.prompts import ChatPromptTemplate
-        from langchain_openai import ChatOpenAI
-    except ImportError as exc:
-        raise CompanyAiUnavailableError(
-            "未安装 AI 依赖：请执行 pip install -e \".[ai]\" 后再启用 VALUE_SCREENER_AI_ENABLED",
-        ) from exc
-
-    llm = ChatOpenAI(
-        model=settings.model or "",
-        api_key=settings.api_key,
-        base_url=settings.base_url,
-        timeout=settings.timeout_seconds,
-        max_retries=0,
-    )
-    structured = llm.with_structured_output(LlmCompanyAnalysisSchema)
-    prompt = ChatPromptTemplate.from_messages(
-        [
-            ("system", _SYSTEM_PROMPT_ZH),
-            ("human", "以下为分析上下文（JSON 字符串）。请严格按系统规则输出：\n{context_json}"),
-        ],
-    )
-    chain = prompt | structured
-    try:
-        out = chain.invoke({"context_json": context_json})
+        return invoke_structured_analysis(
+            settings=settings, system_prompt=_SYSTEM_PROMPT_ZH,
+            context_json=context_json, schema=LlmCompanyAnalysisSchema,
+        )
+    except StructuredAnalysisUnavailableError as exc:
+        raise CompanyAiUnavailableError(str(exc)) from exc
     except Exception as exc:  # noqa: BLE001
         logger.warning("company ai llm invoke failed: %s", exc)
-        if _is_llm_timeout(exc):
+        if isinstance(exc, subprocess.TimeoutExpired) or _is_llm_timeout(exc):
             t = int(settings.timeout_seconds) if settings.timeout_seconds >= 1 else settings.timeout_seconds
             raise CompanyAiTimeoutError(
                 f"模型响应超时（客户端等待上限 {t} 秒）。"
@@ -210,9 +211,6 @@ def _invoke_structured_llm(
                 "或检查网络与模型端点负载。",
             ) from exc
         raise CompanyAiUpstreamError("模型调用失败或超时，请稍后重试") from exc
-    if not isinstance(out, LlmCompanyAnalysisSchema):
-        raise CompanyAiUpstreamError("模型返回格式异常")
-    return out
 
 
 class CompanyAiAnalysisApplicationService:
@@ -277,7 +275,22 @@ class CompanyAiAnalysisApplicationService:
 
         parsed = _invoke_structured_llm(settings=settings, context_json=context_json)
         ai_score = _clamp_unit_score(parsed.ai_score, "ai_score")
-        opportunity_score = _clamp_unit_score(parsed.opportunity_score, "opportunity_score")
+        insurance = ctx.get("insurance_research")
+        bank = ctx.get("bank_research")
+        financial = ctx["research_guardrails"]["sector"] == "financial" or bank is not None or insurance is not None
+        if financial:
+            opportunity_score = None
+            parsed.opportunity_score_rationale = "金融行业不适用通用机会评分；资本约束、信用风险和行业估值证据不完整，无法判断安全边际。"
+        else:
+            if parsed.opportunity_score is None:
+                raise CompanyAiUpstreamError("非金融行业机会评分缺失")
+            opportunity_score = _clamp_unit_score(parsed.opportunity_score, "opportunity_score")
+        if bank is not None:
+            opportunity_score = None
+            parsed.opportunity_score_rationale = "银行专用证据尚未完成独立双源核验与信用损失、资本约束评估，无法判断安全边际。"
+        if insurance is not None:
+            opportunity_score = None
+            parsed.opportunity_score_rationale = "保险专用证据尚未完成独立双源核验与资产负债评估，无法判断安全边际。"
         generated_at = datetime.now(timezone.utc)
         dcf_raw = detail.get("dcf")
         dcf_json, dcf_ok, dcf_headline = dcf_snapshot_for_persistence(dcf_raw)
@@ -287,6 +300,10 @@ class CompanyAiAnalysisApplicationService:
             narrative_combined = (
                 "## 价值判断（规则引擎）\n\n" + iq_commentary + "\n\n---\n\n" + narrative_combined
             )
+        if insurance is not None:
+            narrative_combined += "\n\n## 分析时的保险证据快照\n\n```json\n" + json.dumps(insurance, ensure_ascii=False, indent=2) + "\n```"
+        if bank is not None:
+            narrative_combined += "\n\n## 分析时的银行证据快照\n\n```json\n" + json.dumps(bank, ensure_ascii=False, indent=2) + "\n```"
         body: dict[str, Any] = {
             "summary": parsed.summary,
             "key_metrics_commentary": parsed.key_metrics_commentary,
@@ -325,7 +342,7 @@ class CompanyAiAnalysisApplicationService:
                     key_metrics_commentary=parsed.key_metrics_commentary,
                     risks=parsed.risks,
                     alignment_with_scores=parsed.alignment_with_scores,
-                    narrative_markdown=parsed.narrative_markdown,
+                    narrative_markdown=narrative_combined,
                     context_hash=ctx_hash,
                     prompt_version=PROMPT_VERSION,
                     model=model_id,
@@ -336,7 +353,7 @@ class CompanyAiAnalysisApplicationService:
                     dcf_headline=dcf_headline,
                 )
         except Exception as exc:  # noqa: BLE001
-            logger.warning("company ai persist failed: %s", exc)
+            raise CompanyAiUpstreamError("分析已生成但保存失败，请重试；本次未返回成功结果") from exc
 
         body["meta"]["analysis_date"] = adate.isoformat()
         if settings.cache_ttl_seconds > 0:

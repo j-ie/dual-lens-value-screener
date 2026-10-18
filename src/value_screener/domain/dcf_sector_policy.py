@@ -31,7 +31,7 @@ class DcfSectorKind(str, Enum):
     """强周期行业：景气波动大；默认增长假设较保守，并附周期口径披露。"""
 
 
-_TUSHARE_FINANCIAL: frozenset[str] = frozenset({"银行", "证券", "保险", "多元金融", "信托"})
+FINANCIAL_INDUSTRIES: frozenset[str] = frozenset({"银行", "证券", "保险", "多元金融", "信托"})
 
 _TUSHARE_REAL_ESTATE: frozenset[str] = frozenset(
     {
@@ -168,7 +168,7 @@ _DCF_BORDERLINE_INDUSTRY_LABELS: frozenset[str] = frozenset(
 
 def _build_tushare_industry_map() -> dict[str, DcfSectorKind]:
     m: dict[str, DcfSectorKind] = {}
-    for x in _TUSHARE_FINANCIAL:
+    for x in FINANCIAL_INDUSTRIES:
         m[x] = DcfSectorKind.FINANCIAL
     for x in _TUSHARE_REAL_ESTATE:
         m[x] = DcfSectorKind.REAL_ESTATE

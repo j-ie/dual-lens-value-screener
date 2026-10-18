@@ -173,7 +173,7 @@ def build_company_dcf_payload(
     financial_reported_ni: float | None = None
     financial_ni_scale_applied: float | None = None
 
-    if sector_kind is DcfSectorKind.FINANCIAL and income_list:
+    if sector_kind is DcfSectorKind.FINANCIAL:
         ni, _ed_ni, w_ni = latest_annual_n_income_attr_p(
             income_list,
             as_of=date.today(),
@@ -195,14 +195,15 @@ def build_company_dcf_payload(
             )
             fcf_source = "financial_net_income_annual"
         else:
-            ocf_ttm, capex_proxy, fcf_base, w_cf = aggregate_ocf_and_capex_proxy_ttm(
-                cashflow_rows,
-                max_periods=settings.ttm_periods_max,
-                as_of=date.today(),
-                annual_stale_days=settings.annual_stale_days,
-            )
-            warnings.extend(w_ni)
-            fcf_source = "cashflow_ttm_or_annual"
+            return {
+                "ok": False,
+                "skip_reason": "insufficient_financial_income",
+                "message": "金融业缺少年度归母净利润，无法估值；不以经营现金流替代股权现金流。",
+                "warnings": warnings + list(w_ni),
+                "notes": notes,
+                "assumptions": dict(_assumption_head),
+                "values": None,
+            }
     else:
         ocf_ttm, capex_proxy, fcf_base, w_cf = aggregate_ocf_and_capex_proxy_ttm(
             cashflow_rows,

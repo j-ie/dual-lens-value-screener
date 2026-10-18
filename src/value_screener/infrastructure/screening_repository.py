@@ -12,6 +12,8 @@ from sqlalchemy.engine import Connection, Engine
 
 from value_screener.domain.batch_run_progress import strip_progress_keys
 from value_screener.domain.combined_ranking_params import CombinedRankingParams
+from value_screener.domain.dcf_sector_policy import FINANCIAL_INDUSTRIES
+from value_screener.domain.research_guardrails import build_research_guardrails
 from value_screener.infrastructure.company_name_search import (
     company_display_and_code_match_clause,
     normalized_company_search_term,
@@ -41,6 +43,13 @@ OrderKey = Literal["asc", "desc"]
 INDUSTRY_EMPTY_QUERY_VALUE = "__EMPTY__"
 # 批跑早于价值质量落库、或计算失败未写入 iq_decision 时用该字面量筛选
 IQ_DECISION_EMPTY_QUERY_VALUE = "__IQ_EMPTY__"
+
+
+def _generic_ranking_applicable_sql() -> Any:
+    financial_codes = select(security_reference.c.ts_code).where(
+        func.trim(security_reference.c.industry).in_(sorted(FINANCIAL_INDUSTRIES)),
+    ).correlate(None)
+    return screening_result.c.symbol.not_in(financial_codes)
 
 
 def _coalesced_dividend_yield_percent_sql() -> Any:
@@ -483,6 +492,7 @@ class ScreeningRepository:
         parts: list[Any] = [
             screening_result.c.run_id == run_id,
             screening_result.c.coverage_ok.is_(True),
+            _generic_ranking_applicable_sql(),
         ]
         if ranking.gate_min_buffett is not None:
             parts.append(screening_result.c.buffett_score >= ranking.gate_min_buffett)
@@ -528,6 +538,7 @@ class ScreeningRepository:
         where_clause = and_(
             screening_result.c.run_id == run_id,
             screening_result.c.coverage_ok.is_(True),
+            _generic_ranking_applicable_sql(),
         )
         if ranking.tiebreak == "sum_bg":
             tie = screening_result.c.buffett_score + screening_result.c.graham_score
@@ -591,6 +602,9 @@ class ScreeningRepository:
             if ranking.gate_min_combined is not None:
                 parts.append(coalesced_combined >= ranking.gate_min_combined)
             where_clause = and_(*parts)
+
+        if sort_key in ("combined", "buffett", "graham", "third_lens", "triple"):
+            where_clause = and_(where_clause, _generic_ranking_applicable_sql())
 
         if inds:
             ind_or = _industry_filter_or(inds)
@@ -802,6 +816,7 @@ class ScreeningRepository:
 
 
 def _mapping_to_screening_item(r: Mapping[str, Any], *, wb: float, wg: float) -> dict[str, Any]:
+    guardrails = build_research_guardrails(r.get("ref_industry"))
     bsc = _decimal_to_float(r["buffett_score"])
     gsc = _decimal_to_float(r["graham_score"])
     cc_raw = r["combined_score"]
@@ -827,7 +842,8 @@ def _mapping_to_screening_item(r: Mapping[str, Any], *, wb: float, wg: float) ->
         "buffett": r["buffett_json"],
         "provenance": r["provenance_json"],
         "combined_score": cc,
-        "coverage_ok": bool(r["coverage_ok"]),
+        "coverage_ok": bool(r["coverage_ok"]) and guardrails["sector"] != "financial",
+        "research_guardrails": guardrails,
         "third_lens_score": tls,
         "third_lens": third_lens_obj,
         "final_triple_score": fts,

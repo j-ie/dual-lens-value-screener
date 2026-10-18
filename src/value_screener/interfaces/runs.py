@@ -196,6 +196,9 @@ class CompanyDetailResponse(BaseModel):
     reference: dict[str, Any] | None
     financials: CompanyFinancialsSection
     live_quote: LiveQuoteBlock
+    research_guardrails: dict[str, Any] | None = None
+    insurance_research: dict[str, Any] | None = None
+    bank_research: dict[str, Any] | None = None
     dcf: dict[str, Any] | None = Field(
         default=None,
         description="简化 DCF 块；仅当 include_dcf=1 时出现。ok=true 时含 assumptions/values",
@@ -227,7 +230,7 @@ class CompanyAiAnalysisResponse(BaseModel):
     narrative_markdown: str
     ai_score: float
     ai_score_rationale: str = ""
-    opportunity_score: float
+    opportunity_score: float | None
     opportunity_score_rationale: str = ""
     dcf_snapshot: dict[str, Any] | None = Field(
         default=None,
@@ -574,7 +577,7 @@ def trigger_post_pipeline(
 ) -> PostPipelineAcceptedResponse:
     """
     手动触发后置流水线：刷新第三套/三元综合分，对综合分 Top N（环境变量）逐只算 DCF 并调用 AI 落库。
-    仅允许 status=success；每次触发均重新排队一次后置流水线。
+    仅允许 status=success；仍在执行的任务返回 409，过期活动状态允许重试。
     """
 
     try:
@@ -593,14 +596,10 @@ def trigger_post_pipeline(
             detail="仅能在批跑成功（status=success）后触发后置流水线",
         )
     meta = row.meta_json or {}
-    busy_now = is_post_pipeline_busy(meta)
+    if is_post_pipeline_busy(meta):
+        raise HTTPException(status_code=409, detail="该 Run 的后置任务正在执行，请等待完成后重试")
     background_tasks.add_task(run_post_full_batch_pipeline_background, run_id)
     msg = "已排队后置任务（第三套/三元、Top N DCF+AI），请轮询本 Run 的 post_pipeline_* 字段"
-    if busy_now:
-        msg = (
-            "检测到该 Run 仍处于后置执行态，已按你的触发请求重新排队新的后置任务；"
-            "请留意进度字段可能被并行任务交替刷新。"
-        )
     return PostPipelineAcceptedResponse(
         run_id=run_id,
         status="accepted",
@@ -684,6 +683,9 @@ def company_detail(
         reference=payload.get("reference"),
         financials=CompanyFinancialsSection.model_validate(payload["financials"]),
         live_quote=LiveQuoteBlock.model_validate(lq),
+        research_guardrails=payload.get("research_guardrails"),
+        insurance_research=payload.get("insurance_research"),
+        bank_research=payload.get("bank_research"),
         dcf=payload.get("dcf") if include_dcf else None,
         persisted_ai_analysis=persisted,
     )

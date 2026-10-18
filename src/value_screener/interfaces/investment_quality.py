@@ -4,6 +4,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
 from pydantic import BaseModel, Field, model_validator
+from sqlalchemy.exc import SQLAlchemyError
 
 from value_screener.application.batch_screening_workflow import run_batch_screen_background
 from value_screener.application.investment_master_summary import (
@@ -20,10 +21,12 @@ from value_screener.application.result_enrichment import enrich_screening_result
 from value_screener.domain.combined_ranking_params import CombinedRankingParams
 from value_screener.domain.investment_quality import InvestmentQualityAnalyzer
 from value_screener.domain.snapshot import StockFinancialSnapshot
+from value_screener.domain.research_guardrails import build_research_guardrails
 from value_screener.infrastructure.app_db import get_engine
 from value_screener.infrastructure.factory import build_composite_provider
 from value_screener.infrastructure.fetch_types import SymbolFetchFailure
 from value_screener.infrastructure.screening_repository import ScreeningRepository
+from value_screener.infrastructure.reference_repository import ReferenceMasterRepository
 from value_screener.infrastructure.settings import AShareIngestionSettings
 from value_screener.infrastructure.symbol_normalize import to_ts_code
 
@@ -44,6 +47,7 @@ class SingleAnalyzeRequest(BaseModel):
 
 class SingleAnalyzeResponse(BaseModel):
     symbol: str
+    industry: str | None = None
     investment_quality: dict[str, Any]
 
 
@@ -114,6 +118,18 @@ class InvestmentMasterSummaryResponse(BaseModel):
     model: str
 
 
+def _resolve_single_industry(symbol: str, requested: str | None) -> str | None:
+    if requested and requested.strip():
+        return requested.strip()
+    try:
+        engine = get_engine()
+        with engine.connect() as conn:
+            ref = ReferenceMasterRepository(engine).fetch_one_by_ts_code(conn, to_ts_code(symbol)) or {}
+        return str(ref.get("industry") or "").strip() or None
+    except (RuntimeError, SQLAlchemyError, ValueError):
+        return None
+
+
 @router.post("/single", response_model=SingleAnalyzeResponse)
 def analyze_single(req: SingleAnalyzeRequest) -> SingleAnalyzeResponse:
     analyzer = InvestmentQualityAnalyzer()
@@ -133,10 +149,11 @@ def analyze_single(req: SingleAnalyzeRequest) -> SingleAnalyzeResponse:
                 detail=f"拉取 {code} 快照失败: {first.reason}",
             )
         snap = first
+    industry = _resolve_single_industry(snap.symbol, req.industry)
     iq = build_investment_quality_from_snapshot(
-        analyzer, snap, industry=req.industry, ts_code=snap.symbol
+        analyzer, snap, industry=industry, ts_code=snap.symbol
     )
-    return SingleAnalyzeResponse(symbol=snap.symbol, investment_quality=iq)
+    return SingleAnalyzeResponse(symbol=snap.symbol, industry=industry, investment_quality=iq)
 
 
 @router.post("/ai-summary", response_model=InvestmentMasterSummaryResponse)
@@ -193,12 +210,13 @@ def investment_master_ai_summary(req: InvestmentMasterSummaryRequest) -> Investm
         context = {
             "mode": "single",
             "symbol": single.symbol,
-            "industry": req.industry,
+            "industry": single.industry,
             "investment_quality": single.investment_quality,
             "snapshot": (req.item.model_dump(mode="json") if req.item is not None else None),
         }
         symbol = single.symbol
 
+    context["research_guardrails"] = build_research_guardrails(context.get("industry"))
     try:
         result = summarize_investment_master(context)
     except InvestmentMasterUnavailableError as exc:

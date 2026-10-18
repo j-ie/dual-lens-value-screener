@@ -1,0 +1,40 @@
+[
+  {
+    "ts_code": "601318.SH",
+    "report_date": "2026-06-30",
+    "published_at": "2026-08-20",
+    "reviewed_at": "2026-10-18",
+    "source_url": "https://group.pingan.com/resource/pingan/IR-Docs/2026/pingan-interim26-results.pdf",
+    "source_title": "中国平安2026中期业绩报告（IFRS，未经审计；页码为PDF页码）",
+    "metrics": [
+      {"key":"opat","label":"归母营运利润","value":"841.96","unit":"亿元人民币","scope":"集团","basis":"2026上半年累计，非营业利润","page":14},
+      {"key":"opat_growth","label":"归母营运利润同比","value":"8.3","unit":"%","scope":"集团","basis":"2026上半年对比2025上半年","page":14},
+      {"key":"net_profit","label":"归母净利润","value":"925.85","unit":"亿元人民币","scope":"集团","basis":"2026上半年累计","page":14},
+      {"key":"operating_roe","label":"营运ROE","value":"7.4","unit":"%","scope":"集团","basis":"2026上半年，未年化","page":40},
+      {"key":"operating_eps","label":"营运每股收益","value":"4.82","unit":"元人民币/股","scope":"集团","basis":"2026上半年累计","page":40},
+      {"key":"nbv","label":"新业务价值","value":"248.47","unit":"亿元人民币","scope":"寿险及健康险","basis":"2026上半年新业务","page":49},
+      {"key":"nbv_growth","label":"新业务价值同比","value":"11.2","unit":"%","scope":"寿险及健康险","basis":"2026上半年对比2025上半年","page":49},
+      {"key":"nbv_margin","label":"新业务价值率","value":"29.0","unit":"%","scope":"寿险及健康险","basis":"分母为年化新保费ANP，2026上半年","page":49},
+      {"key":"life_embedded_value","label":"寿险及健康险内含价值","value":"9708.39","unit":"亿元人民币","scope":"寿险及健康险","basis":"2026-06-30期末值","page":49},
+      {"key":"operating_roev","label":"营运内含价值回报率","value":"6.7","unit":"%","scope":"寿险及健康险","basis":"2026上半年，未年化","page":49},
+      {"key":"persistency_13","label":"13个月保单继续率","value":"97.3","unit":"%","scope":"寿险及健康险","basis":"2026上半年披露口径","page":49},
+      {"key":"persistency_25","label":"25个月保单继续率","value":"95.8","unit":"%","scope":"寿险及健康险","basis":"2026上半年披露口径","page":49},
+      {"key":"group_embedded_value","label":"集团内含价值","value":"15678.00","unit":"亿元人民币","scope":"集团","basis":"2026-06-30期末值，非DCF企业价值","page":82},
+      {"key":"group_ev_per_share","label":"每股集团内含价值","value":"86.58","unit":"元人民币/股","scope":"集团","basis":"2026-06-30期末值","page":82},
+      {"key":"ev_return_down_50bp","label":"投资回报假设下降50bp后的集团内含价值","value":"14170.88","unit":"亿元人民币","scope":"集团","basis":"报告敏感性情景，非预测值","page":83},
+      {"key":"core_solvency","label":"核心偿付能力充足率","value":"165.6","unit":"%","scope":"集团","basis":"2026-06-30期末值，非寿险子公司指标","page":92},
+      {"key":"comprehensive_solvency","label":"综合偿付能力充足率","value":"198.1","unit":"%","scope":"集团","basis":"2026-06-30期末值，非寿险子公司指标","page":92},
+      {"key":"net_investment_yield","label":"净投资收益率","value":"1.4","unit":"%","scope":"保险资金投资组合","basis":"2026上半年，未年化","page":62},
+      {"key":"comprehensive_investment_yield","label":"综合投资收益率","value":"2.1","unit":"%","scope":"保险资金投资组合","basis":"2026上半年，未年化","page":62},
+      {"key":"combined_ratio","label":"综合成本率","value":"95.1","unit":"%","scope":"平安产险","basis":"2026上半年","page":8},
+      {"key":"interim_dividend","label":"中期每股股息","value":"0.98","unit":"元人民币/股","scope":"集团","basis":"2026中期，不能当全年股息率分子","page":40}
+    ],
+    "limitations": [
+      "这是人工对照官方公告的版本化摘录，不是自动更新的全行业数据。核验日2026-10-18；报告期2026-06-30。",
+      "尚未逐项完成独立双源交叉验证；同一公告在多个网站转载不构成独立核验。",
+      "尚缺资产与负债久期缺口、负债成本、非标及地产敞口分层、完整敏感性矩阵和同行可比口径，无法据此判断安全边际。",
+      "投资回报敏感性只是报告假设情景，不能替代完整资产负债管理评估。半年收益率与ROE不得直接当作全年指标。",
+      "P/EV使用行情日价格与较早报告期内含价值，日期不同；低P/EV不能直接推导值得买入。"
+    ]
+  }
+]

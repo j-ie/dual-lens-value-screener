@@ -1,12 +1,39 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 
 import DataTasksPage from "./DataTasksPage";
+import userEvent from "@testing-library/user-event";
 
 describe("DataTasksPage", () => {
   afterEach(() => {
+    cleanup();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("disables active pipelines but allows stale pipelines to retry", async () => {
+    const recent = new Date().toISOString();
+    const old = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response(JSON.stringify([
+      { id: 10, status: "success", post_pipeline_phase: "starting", post_pipeline_started_at: recent },
+      { id: 11, status: "success", post_pipeline_phase: "ai_running", post_pipeline_started_at: old, post_pipeline_activity_at: recent },
+      { id: 12, status: "success", post_pipeline_phase: "ai_running", post_pipeline_started_at: old, post_pipeline_activity_at: old },
+    ]), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<MemoryRouter><DataTasksPage /></MemoryRouter>);
+    const busy = await screen.findAllByRole("button", { name: "后置任务执行中" });
+    expect(busy).toHaveLength(2);
+    for (const button of busy) {
+      expect(button).toBeDisabled();
+      await userEvent.click(button);
+    }
+    expect(screen.queryByText("运行后置流水线？")).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.every(([, options]) => options?.method !== "POST")).toBe(true);
+    const retry = screen.getByRole("button", { name: /^后置任务$/ });
+    expect(retry).toBeEnabled();
+    await userEvent.click(retry);
+    expect(await screen.findByText("运行后置流水线？")).toBeInTheDocument();
   });
 
   it("renders worth-buy summary column", async () => {

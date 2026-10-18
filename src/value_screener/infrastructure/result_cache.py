@@ -12,7 +12,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_TTL = 120
 
 # 分页 JSON 形状变更时递增，避免 Redis 返回缺字段的旧缓存
-RESULT_CACHE_ENRICH_VER = "enrich_v9"
+RESULT_CACHE_ENRICH_VER = "enrich_v10_correctness"
 
 
 @lru_cache(maxsize=1)

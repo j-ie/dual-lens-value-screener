@@ -5,6 +5,7 @@ from typing import Any
 from sqlalchemy import desc, select
 from sqlalchemy.engine import Connection, Engine
 
+from value_screener.domain.financial_ttm import cumulative_ttm
 from value_screener.infrastructure.financial_statement_schema import fs_balance, fs_cashflow, fs_income
 from value_screener.infrastructure.reference_repository import ReferenceMasterRepository
 
@@ -61,24 +62,24 @@ class AsOfFundamentalRepository:
         out: dict[str, dict[str, Any]] = {}
         stat = {"total_symbols": len(universe), "no_visible_fs": 0, "ok_symbols": 0}
         for ts_code in universe:
-            inc_rows = self._latest_visible_row(conn, fs_income, ts_code, as_of, limit=4)
+            inc_rows = self._latest_visible_row(conn, fs_income, ts_code, as_of, limit=8)
             bal_rows = self._latest_visible_row(conn, fs_balance, ts_code, as_of, limit=1)
-            cf_rows = self._latest_visible_row(conn, fs_cashflow, ts_code, as_of, limit=4)
+            cf_rows = self._latest_visible_row(conn, fs_cashflow, ts_code, as_of, limit=8)
             if not inc_rows or not bal_rows or not cf_rows:
                 stat["no_visible_fs"] += 1
                 continue
             bal0 = bal_rows[0]
-            ni_ttm = sum(float(r.get("n_income_attr_p") or 0.0) for r in inc_rows)
-            rev_ttm = sum(float(r.get("total_revenue") or 0.0) for r in inc_rows)
-            ocf_ttm = sum(float(r.get("n_cashflow_act") or 0.0) for r in cf_rows)
+            ni_ttm = cumulative_ttm(inc_rows, "n_income_attr_p")
+            rev_ttm = cumulative_ttm(inc_rows, ("total_revenue", "revenue"))
+            ocf_ttm = cumulative_ttm(cf_rows, "n_cashflow_act")
             fact = {
                 "total_current_assets": _num_or_none(bal0.get("total_cur_assets")),
                 "total_current_liabilities": _num_or_none(bal0.get("total_cur_liab")),
                 "total_liabilities": _num_or_none(bal0.get("total_liab")),
                 "total_equity": _num_or_none(bal0.get("total_hldr_eqy_exc_min_int")),
-                "net_income_ttm": ni_ttm if ni_ttm != 0 else None,
-                "revenue_ttm": rev_ttm if rev_ttm != 0 else None,
-                "operating_cash_flow_ttm": ocf_ttm if ocf_ttm != 0 else None,
+                "net_income_ttm": ni_ttm,
+                "revenue_ttm": rev_ttm,
+                "operating_cash_flow_ttm": ocf_ttm,
                 "ann_date_latest": str(inc_rows[0].get("ann_date") or ""),
                 "end_date_latest": str(inc_rows[0].get("end_date") or ""),
             }

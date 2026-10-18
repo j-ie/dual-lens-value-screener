@@ -50,7 +50,7 @@ class CompanyAiAnalysisRepository:
         run_id: int | None,
         ai_score: float,
         ai_score_rationale: str | None,
-        opportunity_score: float,
+        opportunity_score: float | None,
         opportunity_score_rationale: str | None,
         summary: str,
         key_metrics_commentary: str,

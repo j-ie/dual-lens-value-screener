@@ -9,6 +9,7 @@ from value_screener.domain.buffett import BuffettAssessor
 from value_screener.domain.graham import GrahamAssessor
 from value_screener.domain.investment_quality import InvestmentQualityAnalyzer
 from value_screener.domain.snapshot import StockFinancialSnapshot
+from value_screener.domain.research_guardrails import build_research_guardrails
 
 
 class ScreeningApplicationService:
@@ -26,6 +27,10 @@ class ScreeningApplicationService:
     ) -> dict[str, object]:
         g = self._graham.assess(snap)
         b = self._buffett.assess(snap)
+        guardrails = build_research_guardrails(industry)
+        if guardrails["sector"] == "financial":
+            for assessment in (g, b):
+                assessment.notes.update(applicable=False, reason="financial_sector_requires_specialized_model")
         iq = build_investment_quality_from_snapshot(
             self._investment_quality,
             snap,
@@ -48,6 +53,7 @@ class ScreeningApplicationService:
             "graham": asdict(g),
             "buffett": asdict(b),
             "investment_quality": iq,
+            "research_guardrails": guardrails,
         }
 
     def screen(

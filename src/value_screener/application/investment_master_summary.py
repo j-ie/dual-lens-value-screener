@@ -7,8 +7,13 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from value_screener.infrastructure.settings import CompanyAiAnalysisSettings
+from value_screener.domain.research_guardrails import build_research_guardrails
+from value_screener.infrastructure.structured_analysis import (
+    StructuredAnalysisUnavailableError,
+    invoke_structured_analysis,
+)
 
-PROMPT_VERSION = "investment-master-v1"
+PROMPT_VERSION = "investment-master-v2-correctness"
 
 _SYSTEM_PROMPT_ZH = """你是“投资大师”研究助手，只能基于输入 JSON 输出价值投资风格结论。
 
@@ -19,6 +24,8 @@ _SYSTEM_PROMPT_ZH = """你是“投资大师”研究助手，只能基于输入
 4. 不得使用“必涨/稳赚/无风险”等确定性措辞，必须使用条件化表达。
 5. 禁止编造输入 JSON 中不存在的数据。
 6. 输出中文，面向个人投研复盘，不构成投资建议。
+7. research_guardrails 优先于仓位和买入区间要求：金融行业通用评分不适用，不得根据其或简化DCF生成目标价、买入结论或仓位建议；相关字段应写无法判断及尚缺证据。not_cross_checked 不代表双源核验。
+8. investment_quality 为 not_applicable 或 insufficient_data 时不得把 null 当零分或否定结论；单期指标小计不能代替完整质量判断。
 """
 
 
@@ -67,38 +74,14 @@ class InvestmentMasterSummaryResult:
 
 def _invoke_structured_summary(*, settings: CompanyAiAnalysisSettings, context_json: str) -> InvestmentMasterSummary:
     try:
-        from langchain_core.prompts import ChatPromptTemplate
-        from langchain_openai import ChatOpenAI
-    except ImportError as exc:
-        raise InvestmentMasterUnavailableError(
-            "未安装 AI 依赖：请执行 pip install -e \".[ai]\"",
-        ) from exc
-
-    llm = ChatOpenAI(
-        model=settings.model or "",
-        api_key=settings.api_key,
-        base_url=settings.base_url,
-        timeout=settings.timeout_seconds,
-        max_retries=0,
-    )
-    structured = llm.with_structured_output(InvestmentMasterSummary)
-    prompt = ChatPromptTemplate.from_messages(
-        [
-            ("system", _SYSTEM_PROMPT_ZH),
-            (
-                "human",
-                "请基于以下 JSON 输出结构化结论，注意必须包含仓位建议、买入触发区间、退出条件与反方观点：\n{context_json}",
-            ),
-        ],
-    )
-    chain = prompt | structured
-    try:
-        out = chain.invoke({"context_json": context_json})
+        return invoke_structured_analysis(
+            settings=settings, system_prompt=_SYSTEM_PROMPT_ZH,
+            context_json=context_json, schema=InvestmentMasterSummary,
+        )
+    except StructuredAnalysisUnavailableError as exc:
+        raise InvestmentMasterUnavailableError(str(exc)) from exc
     except Exception as exc:  # noqa: BLE001
         raise InvestmentMasterSummaryError("AI 总结生成失败，请稍后重试") from exc
-    if not isinstance(out, InvestmentMasterSummary):
-        raise InvestmentMasterSummaryError("AI 返回结构不合法")
-    return out
 
 
 def summarize_investment_master(
@@ -110,12 +93,21 @@ def summarize_investment_master(
     if not settings.is_ready():
         raise InvestmentMasterUnavailableError("AI 配置未就绪，请检查 VALUE_SCREENER_AI_* 环境变量")
 
-    context_json = json.dumps(context, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    guardrails = build_research_guardrails(context.get("industry"))
+    context_json = json.dumps({**context, "research_guardrails": guardrails}, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     invoker = invoke_fn or _invoke_structured_summary
     try:
         summary = invoker(settings=settings, context_json=context_json)
     except ValidationError as exc:
         raise InvestmentMasterSummaryError(f"AI 输出结构校验失败: {exc}") from exc
+    if guardrails["sector"] == "financial":
+        summary = summary.model_copy(update={
+            "conclusion": "金融行业通用质量模型不适用，安全边际尚无法判断。",
+            "valuation_view": "简化DCF仅为假设情景；需行业估值、信用风险和资本约束证据。",
+            "position_advice": "无法生成仓位建议，待行业专项研究。",
+            "buy_trigger_zone": BuyTriggerZone(ideal="无法判断，需补齐行业估值证据", acceptable="无法判断，需验证资本与风险约束"),
+            "confidence": "low",
+        })
     return InvestmentMasterSummaryResult(
         summary=summary,
         prompt_version=PROMPT_VERSION,

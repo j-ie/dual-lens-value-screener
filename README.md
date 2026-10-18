@@ -43,14 +43,20 @@ pip install -e ".[a-share]"
   - 对某次 Run 计算并回填：`python -m value_screener.cli attach-third-lens --run-id <id>`。
   - 分页 API `sort` 增加 `third_lens`、`triple`（三元综合）；Redis 缓存键已随排序与三元权重指纹变化。
 - `REFERENCE_SYNC_API_ENABLED`：设为 `1` / `true` 时允许 `POST /api/v1/reference/sync-stock-basic` 将 `stock_basic` 同步到 MySQL（默认关闭）。
-- **公司详情行情缓存**（可选）：`VALUE_SCREENER_DETAIL_QUOTE_TTL_SECONDS` 为 `live_quote` 进程内缓存秒数，默认 `60`；`0` 表示不缓存。`VALUE_SCREENER_DETAIL_QUOTE_TIMEOUT_SECONDS` 为单次 TuShare `daily` 拉取超时，默认 `12`。
+- **公司详情行情缓存**（可选）：`VALUE_SCREENER_DETAIL_QUOTE_TTL_SECONDS` 为 `live_quote` 进程内缓存秒数，默认 `60`；`0` 表示不缓存。`VALUE_SCREENER_DETAIL_QUOTE_TIMEOUT_SECONDS` 为每个行情源的单次拉取超时，默认 `12`；主源超时后再尝试备用源，耗时可能累加。
+  - 详情行情优先 TuShare；缺少 token 或主源失败时降级腾讯公开行情，不影响财报/批跑的 TuShare 配置。两源失败返回明确错误，不缓存失败结果。
+  - `live_quote.data.source` 标注实际来源，`quote_kind` 区分日 K 与行情快照。腾讯 `close` 沿用旧接口字段名，含义是最新成交价，盘中不能当成已完成日收盘价；`amount` 统一为千元，省略未经核对的成交量与静态 PE 字段。
+  - 行情时点看 `trade_date` / `quote_at`；`fetched_at` 只是拉取时刻，`freshness=unverified` 表示尚未核对交易日历。周末拉到上周五行情不会被包装成周日价格。
+  - 详情和即时筛选返回 `research_guardrails`，AI 上下文也包含相同研究边界：金融股通用 NCAV、流动比率、负债/权益及 OCF/净利不得单独支持投资结论；保险需补营运利润、NBV、EV、偿付能力和资产质量证据。主备降级不等同双源验证。
+  - 价值质量规则区分缺失与真实零值：缺少现金/短债、经营现金流/净利、商誉或资产负债率时，不凭默认零值加减分；缺少现金或扣非净利时不生成相应负面风险断言。数据不足会明确提示，已披露为零的指标仍正常参加比较。
 - **详情页 AI 分析**（可选）：需 `pip install -e ".[ai]"` 且配置齐全后生效。
   - `VALUE_SCREENER_AI_ENABLED`：设为 `1` / `true` 时启用 `POST .../ai-analysis`。
   - `VALUE_SCREENER_AI_API_KEY`、`VALUE_SCREENER_AI_BASE_URL`、`VALUE_SCREENER_AI_MODEL`：字节火山方舟等兼容 OpenAI Chat Completions 的网关；`BASE_URL` 一般为区域 API 根（如 `https://ark.cn-beijing.volces.com/api/v3`，以控制台为准），`MODEL` 常为推理接入点 ID（如 `ep-...`）。
   - `VALUE_SCREENER_AI_CACHE_TTL_SECONDS`：成功结果缓存秒数，默认 `3600`；`0` 禁用。已配置 `REDIS_URL` 时写入 Redis，否则进程内字典。
   - `VALUE_SCREENER_AI_TIMEOUT_SECONDS`：单次模型调用超时，默认 `120`，范围约 `5～600`。
   - **合规**：AI 输出仅供参考，不构成投资建议；算分仍由确定性规则计算，不由 LLM 改写。
-  - **上下文与 DCF**：服务端聚合详情时会 **`include_dcf=True`** 拉取与详情 API 同结构的 `dcf`（若 `VALUE_SCREENER_DCF_ENABLED=1` 且 TuShare 可用）。可能增加单次分析耗时与 TuShare 调用；`dcf.ok=false` 时仅作说明，模型不得编造数值。提示词版本为 `PROMPT_VERSION`（当前 **v4**），与 Redis 缓存键绑定，升级后旧缓存自动失效。
+  - **上下文与 DCF**：服务端聚合详情时会 **`include_dcf=True`** 拉取与详情 API 同结构的 `dcf`（若 `VALUE_SCREENER_DCF_ENABLED=1` 且 TuShare 可用）。可能增加单次分析耗时与 TuShare 调用；`dcf.ok=false` 时仅作说明，模型不得编造数值。提示词版本为 `PROMPT_VERSION`（当前 **v9-correctness**），与 Redis 缓存键绑定，升级后旧缓存自动失效。金融股 DCF 只作情景参考，银行与保险机会分由服务端置空，避免将缺少证据包装成中性机会分。
+  - **银行公告研究**：`bank_research` 首批收录招商银行2026年半年报的30项指标，包含净息差、资产质量、资本充足率、流动性与存贷款结构。逐项记录实体、期间、年化状态、分母、比较基期及PDF页码；人工核对原文不等于独立双源验证。缺失或不可用数据明确返回状态，不置零。分析时证据随正文保存；旧银行提示版本需重新生成。现有历史表按股票和分析日保存，同日重新生成会更新当天记录，不保存每次生成版本。
   - **持久化**（需迁移 **`007_company_ai_analysis`**，另见 **`008_company_ai_dcf`**）：成功且校验通过的结构化结果会 **upsert** 到表 `company_ai_analysis`，唯一键 **`(ts_code, analysis_date)`**。`analysis_date` 为 **Asia/Shanghai** 当日日历日（`YYYY-MM-DD`），与 Run 无关；含 **`ai_score`（0～100）**、可选 **`ai_score_rationale`**、摘要与叙述等；并写入当次上下文中的 **`dcf_json`** 及摘要列 **`dcf_ok` / `dcf_headline`**。校验失败返回 **422**，不落库。
   - **排错**：未就绪时接口会返回 **503**，`detail` 中会列出具体缺哪几项（不暴露密钥）。须**同时**满足：`ENABLED` 为真，且 `API_KEY`、`BASE_URL`、`MODEL` 均非空。仅改 `.env.example` 无效，应复制为项目根目录 **`.env`** 并**重启 uvicorn**。用 **`scripts/dev.ps1`** 启动时，API 子窗口会先加载根目录 `.env`（含 AI 变量）；若手动 `uvicorn`，请确保进程能读到上述环境变量。
 - **公司详情简化 DCF**（可选）：默认关闭。

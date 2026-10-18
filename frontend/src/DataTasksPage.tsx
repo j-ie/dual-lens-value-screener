@@ -355,14 +355,16 @@ export default function DataTasksPage() {
                 description="将刷新第三套/三元综合分，并对综合分 Top N（见环境变量 VALUE_SCREENER_POST_FULL_BATCH_AI_TOP_N）逐只计算 DCF 并调用 AI 落库，耗时与费用较高。"
                 okText="开始"
                 cancelText="取消"
+                disabled={isPostPipelineBusy(r)}
                 onConfirm={() => void triggerPostPipeline(r.id)}
               >
                 <Button
                   size="small"
                   type="link"
                   loading={postPipeId === r.id}
+                  disabled={isPostPipelineBusy(r)}
                 >
-                  {isPostPipelineBusy(r) ? "重新后置任务" : "后置任务"}
+                  {isPostPipelineBusy(r) ? "后置任务执行中" : "后置任务"}
                 </Button>
               </Popconfirm>
             ) : null}
